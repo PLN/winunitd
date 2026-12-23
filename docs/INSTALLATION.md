@@ -2,9 +2,10 @@
 
 This is the product MSI for WinUnit Manager. It is separate from the unsigned
 beta package in `packaging/beta`. The product UpgradeCode is
-`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.6.1` uses
-ProductCode `939F44EA-084E-46D9-8DF9-11F6E3B25A9A` and the release `0.6.1`.
-It upgrades the public releases `0.6.0` (ProductCode
+`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.6.2` uses
+ProductCode `6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8` and the release `0.6.2`.
+It upgrades the public releases `0.6.1` (ProductCode
+`939F44EA-084E-46D9-8DF9-11F6E3B25A9A`), `0.6.0` (ProductCode
 `09120BB5-3A58-4A2B-B6E9-09173A441709`), `0.5.1` (ProductCode
 `B63628E2-7996-4FB1-801D-F2F2BB5985AB`), `0.5.0` (ProductCode
 `CECB8AEC-2F03-4697-8924-3E6BB832A7C1`), `0.4.0` (ProductCode
@@ -184,7 +185,7 @@ it could terminate a running system service without executing its
 that restarted the previous manager. Version 0.6.1 runs those helpers during
 its own shutdown.
 
-The 0.6.1 MSI checks for this condition before requesting maintenance on a
+The MSI checks for this condition before requesting maintenance on a
 running older product. A `preflight conflict` naming system units leaves
 the manager and workloads running. The message identifies units to drain
 or definitions to check. The probe uses the current unit files. An edit
@@ -217,7 +218,7 @@ planned outage:
 4. Keep the `winunitd` service running. Stopping it would run the affected
    shutdown, and the MSI quiesces the running manager itself.
 5. Run the upgrade with a log, for example
-   `msiexec /i winunitd-0.6.1-x64.msi /qn /norestart /L*v upgrade.log`.
+   `msiexec /i winunitd-0.6.2-x64.msi /qn /norestart /L*v upgrade.log`.
    Check `winctl capabilities` as above. The new manager starts enabled
    units. Resume the triggers you paused, start any previously running
    manual units, and verify the workloads are healthy.

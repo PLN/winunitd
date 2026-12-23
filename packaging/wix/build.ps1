@@ -1,15 +1,15 @@
-param([string]$PackageVersion = '0.6.1', [switch]$AllowDirty)
+param([string]$PackageVersion = '0.6.2', [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
-# Installer 0.6.1 is paired with ProductCode 939F44EA-084E-46D9-8DF9-11F6E3B25A9A.
+# Installer 0.6.2 is paired with ProductCode 6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8.
 # Record a new ProductCode in source before publishing another installer version.
-if ($PackageVersion -ne '0.6.1') { throw 'Record a new ProductCode before changing the installer version' }
+if ($PackageVersion -ne '0.6.2') { throw 'Record a new ProductCode before changing the installer version' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Push-Location $repo
 try {
 	if ((git status --porcelain) -and !$AllowDirty) { throw 'Clean source required; use AllowDirty only for development' }
 	$packageManifest = "dist/wix/$PackageVersion/package-manifest.json"
 	if (Test-Path -LiteralPath $packageManifest) { Remove-Item -LiteralPath $packageManifest }
-	$release = '0.6.1'
+	$release = '0.6.2'
 	go run ./tools/build -out dist/wix/payload -version $release
 	if ($LASTEXITCODE) { throw 'Payload build failed' }
 	# The helper evaluates the compatibility floor with its own identity on
@@ -50,7 +50,7 @@ try {
 		# A development package (AllowDirty) is never admissible to servicing.
 		admissible = $identity.admissible
 		identity = $identity
-		productCode = '939F44EA-084E-46D9-8DF9-11F6E3B25A9A'
+		productCode = '6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8'
 		upgradeCode = 'A512B91F-1883-40FD-8EDB-5B8C5708DEEA'
 		signed = $false
 		wix = '7.0.0'
