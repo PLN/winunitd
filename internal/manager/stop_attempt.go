@@ -33,6 +33,7 @@ type stopAttempt struct {
 type stopSet struct {
 	mu      sync.Mutex
 	pending map[stopKey]*stopAttempt
+	phases  *shutdownPhases // of the latest ShutdownAll pass
 }
 
 // wait bounds the caller's wait while retaining a single pending adapter

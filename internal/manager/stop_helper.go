@@ -216,6 +216,12 @@ func (m *Manager) joinStopHelpers(helpers []*stopHelperWork) error {
 	ctx, cancel := m.clockTimeout(context.Background(), defaultStopTimeout)
 	defer cancel()
 	for _, h := range returned {
+		m.mu.Lock()
+		_, owned := m.stopHelpers[h]
+		m.mu.Unlock()
+		if !owned {
+			continue // finished on its own meanwhile
+		}
 		if err := m.retryStopHelperCleanup(ctx, h, defaultStopTimeout); err != nil {
 			result = errors.Join(result, fmt.Errorf("%s: ExecStop: %w", h.owner.name, err))
 		}

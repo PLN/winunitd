@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -90,8 +91,28 @@ func (m *Manager) shutdownPass(ctx context.Context) error {
 	// Each stop publishes its own generation-checked outcome. The graph's
 	// historical summary must not overwrite a later lifecycle operation.
 	// The seal rejects external stop-helper admission; this pass owns ExecStop.
-	_, err := g.Shutdown(shutdownStopContext(ctx, m), core.StopFunc(m.stopUnitCtx), roots...)
-	return errors.Join(err, ctx.Err())
+	run, err := g.Shutdown(shutdownStopContext(ctx, m), core.StopFunc(m.stopUnitCtx), roots...)
+	return errors.Join(unitStopErrors(run, err), ctx.Err())
+}
+
+// unitStopErrors names every unit behind a failed stop transaction, whose own
+// error is only that of its first failed root.
+func unitStopErrors(run *core.Run, err error) error {
+	if err == nil || run == nil || len(run.Errors) == 0 {
+		return err
+	}
+	var failed []string
+	for name, unitErr := range run.Errors {
+		if unitErr != nil {
+			failed = append(failed, name)
+		}
+	}
+	slices.Sort(failed)
+	var errs []error
+	for _, name := range failed {
+		errs = append(errs, fmt.Errorf("%s: %w", name, run.Errors[name]))
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) shutdownRootsLocked() []string {

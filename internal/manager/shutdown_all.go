@@ -33,7 +33,11 @@ func (p *shutdownPhases) next(ctx context.Context, half *string, name string, er
 }
 
 // expired describes a pass that ctx ended, or is nil when nothing was pending.
+// What did not finish comes first: a reader may keep only the first lines.
 func (p *shutdownPhases) expired(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var names []string
@@ -45,7 +49,7 @@ func (p *shutdownPhases) expired(ctx context.Context) error {
 	if len(names) == 0 {
 		return nil
 	}
-	return errors.Join(p.failed, fmt.Errorf("%s did not finish: %w", strings.Join(names, " and "), ctx.Err()))
+	return errors.Join(fmt.Errorf("%s did not finish: %w", strings.Join(names, " and "), ctx.Err()), p.failed)
 }
 
 // ShutdownAll seals both admission domains before either begins teardown. System
@@ -66,15 +70,22 @@ func ShutdownAll(ctx context.Context, units *Manager, users *UserHost) error {
 	}
 	for {
 		var ownsPass atomic.Bool
-		phases := shutdownPhases{system: "closing admission"}
 		err := stops.wait(ctx, timers.DefaultClock(), stopKey{allSystem: units, allUsers: users}, 0, func() error {
 			ownsPass.Store(true)
-			return shutdownAllPass(ctx, units, users, &phases)
+			phases := &shutdownPhases{system: "closing admission"}
+			stops.mu.Lock()
+			stops.phases = phases
+			stops.mu.Unlock()
+			return shutdownAllPass(ctx, units, users, phases)
 		})
 		if ctx.Err() == nil && !ownsPass.Load() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			continue
 		}
-		if ctx.Err() != nil && ownsPass.Load() {
+		if ctx.Err() != nil {
+			// Also a caller that joined a pass, such as one of maintenance.
+			stops.mu.Lock()
+			phases := stops.phases
+			stops.mu.Unlock()
 			if late := phases.expired(ctx); late != nil {
 				return late
 			}

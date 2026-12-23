@@ -670,3 +670,58 @@ func TestShutdownEndsWhileStopHelperLaunchIsStuck(t *testing.T) {
 		t.Fatalf("close after the launch returned: %v", err)
 	}
 }
+
+// The cleanup budget one helper uses up must not fail another that finished
+// on its own after Close had listed it.
+func TestJoinStopHelpersSkipsFinishedHelper(t *testing.T) {
+	m, clock := managerWithFake(t, &fakeLauncher{}, nil)
+	ended := make(chan struct{})
+	close(ended)
+	stuck, output := io.Pipe()
+	defer output.Close()
+	helper := func(name string) *stopHelperWork {
+		return &stopHelperWork{owner: runtimeIdentity{name: name, record: &unitRuntime{}}, cancel: func() {}, launched: ended, done: ended}
+	}
+	held, finished := helper("held.service"), helper("finished.service")
+	held.capture = m.journal.AttachConcurrent("held.service", 1, "inv-stop", stuck, strings.NewReader(""))
+	m.mu.Lock()
+	m.stopHelpers = map[*stopHelperWork]struct{}{held: {}}
+	m.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- m.joinStopHelpers([]*stopHelperWork{held, finished}) }()
+	for {
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "held.service") || strings.Contains(err.Error(), "finished.service") {
+				t.Fatalf("join result: %v", err)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+			clock.Advance(time.Second)
+		}
+	}
+}
+
+type failingStopLauncher struct{ fakeLauncher }
+
+func (l *failingStopLauncher) Start(ctx context.Context, spec runtime.StartSpec) (runtime.Process, error) {
+	if strings.Contains(spec.Argv[0], "stop") {
+		return nil, errors.New("injected stop command failure")
+	}
+	return l.fakeLauncher.Start(ctx, spec)
+}
+
+func TestShutdownNamesEveryFailedUnit(t *testing.T) {
+	m := managerWith(t, &failingStopLauncher{}, map[string]string{"one.service": cooperativeService, "two.service": cooperativeService})
+	for _, name := range []string{"one", "two"} {
+		if _, err := m.Start(context.Background(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := ShutdownAll(context.Background(), m, nil)
+	for _, name := range []string{"one.service: ", "two.service: "} {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("shutdown error lacks %q: %v", name, err)
+		}
+	}
+}

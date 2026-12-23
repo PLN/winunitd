@@ -31,7 +31,7 @@ func TestShutdownAllDeadlineJoinsBlockedDecision(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("blocked decision ignored caller deadline: %v", err)
 		}
-		if i == 0 && !strings.Contains(err.Error(), "closing admission did not finish") {
+		if !strings.Contains(err.Error(), "closing admission did not finish") {
 			t.Errorf("deadline does not name the blocked phase: %v", err)
 		}
 		h.stops.mu.Lock()
@@ -156,7 +156,7 @@ func TestShutdownAllDeadlineKeepsEarlierFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	err := shutdownAdvancing(ctx, clock, m, h)
-	if !errors.Is(err, ErrLaunchPending) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopping user managers did not finish") {
+	if !errors.Is(err, ErrLaunchPending) || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "stopping user managers did not finish") {
 		t.Fatalf("deadline result: %v", err)
 	}
 }

@@ -205,8 +205,8 @@ native cleanup; the writer still releases the file after the sink returns.
 `daemon.close` marks the start of the final cleanup, not its end. If the stop
 then fails or runs out of time, `daemon.stop-failed` records follow it, one per
 failure and at most eight, each naming the phase or unit in its reason. They
-also appear in the Application log as event 1005. A stop that records none
-ended cleanly.
+also appear in the Application log as event 1005. Recording takes three seconds
+at most and can itself fail, so a missing record does not prove a clean stop.
 
 An `ExecStop` launch that Windows never answers does not hold the manager. Once
 units and user managers have stopped, the manager waits five seconds more for
