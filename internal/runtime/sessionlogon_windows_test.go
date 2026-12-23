@@ -107,9 +107,9 @@ func TestSYSTEMSessionLogonLinkedFailureFallsBackToS4U(t *testing.T) {
 	}
 }
 
-// An ExecStop helper of a session-logon invocation runs on a copy of the
-// invocation's token, as the account in session 0, in an account session of
-// its own: closing it leaves the invocation running.
+// An ExecStop helper of a session-logon invocation runs on the invocation's
+// token, as the account in session 0, in the invocation's account session:
+// closing it leaves the invocation running.
 func TestSYSTEMSessionLogonHelperRunsOnTheInvocationsToken(t *testing.T) {
 	account, broker, sid := sessionAccountFixture(t)
 	main := startWithSessionLogon(t, broker, account, "ping -n 120 127.0.0.1 >NUL")
@@ -129,8 +129,8 @@ func TestSYSTEMSessionLogonHelperRunsOnTheInvocationsToken(t *testing.T) {
 	}
 	helper := h.(*winProc)
 	defer func() { _ = helper.Stop(5 * time.Second) }()
-	if helper.account == main.accountSession() {
-		t.Fatal("helper shares the invocation's account session")
+	if helper.account != main.accountSession() {
+		t.Fatal("helper opened an account session of its own")
 	}
 	owner, session, _ := processIdentity(t, helper.PID())
 	if !strings.EqualFold(owner, sid) || session != 0 {

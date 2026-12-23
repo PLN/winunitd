@@ -144,8 +144,11 @@ WantedBy=default.target
   `Restart=` applies. An S4U logon of a domain account needs a domain
   controller; `UserLogon=session-or-s4u` lets a unit start without one while
   its account is signed in. `ExecStop` runs as the account the running
-  invocation started with, even if a reload changed `User=` meanwhile: by a
-  new S4U logon, or on the invocation's own session logon (below).
+  invocation started with, even if a reload changed `User=` meanwhile, on that
+  invocation's own logon, profile keeper and private desktop, and so without a
+  domain controller. Two cases log on again: a completed
+  `RemainAfterExit=yes` oneshot, which holds no logon, as a start does; and an
+  S4U invocation whose profile keeper has ended, by S4U.
 - `SYSTEM`, `LocalSystem`, `NT AUTHORITY\SYSTEM` and `S-1-5-18` mean the default
   LocalSystem launch. `LocalService` and `NetworkService` are rejected, as are
   `User=` in format 1 files, in user units (a user manager already runs as its
@@ -213,12 +216,10 @@ RestartSec=2s
   `User=<SID>: no signed-in session of the account; S4U logon for <SID>: ...`,
   or `session 2: linked token: ...` in place of the first half when a session
   was found and its path failed.
-- `ExecStop` of an invocation on a session logon runs on a copy of that
-  invocation's own token, with a profile keeper and desktop of its own; it
-  selects no session and logs on nowhere, so it also runs after the sign-out
-  and off the domain network. `ExecStop` of an invocation that started by S4U logs on by
-  S4U. A completed `RemainAfterExit=yes` oneshot holds no token; its `ExecStop`
-  logs on as a start does, the session first and S4U otherwise.
+- `ExecStop` of an invocation on a session logon uses that logon too; it
+  selects no session, so it also runs after the sign-out and off the domain
+  network. That of a completed `RemainAfterExit=yes` oneshot selects one as a
+  start does, the session first and S4U otherwise.
 - A `User=` written as `DOMAIN\name` is still resolved to a SID before every
   start, which may ask a domain controller; write the SID to avoid that.
 

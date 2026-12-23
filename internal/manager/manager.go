@@ -274,7 +274,8 @@ func (m *Manager) closePass() error {
 		<-configWork
 	}
 	// Shutdown normally finishes helper jobs first. If Close overtakes an
-	// accepted helper, retain and join its late launch before closing output.
+	// accepted helper, retain and join its late launch before closing output,
+	// unless the launch never returns.
 	m.mu.Lock()
 	helpers := make([]*stopHelperWork, 0, len(m.stopHelpers))
 	for h := range m.stopHelpers {
@@ -282,11 +283,7 @@ func (m *Manager) closePass() error {
 		h.cancel()
 	}
 	m.mu.Unlock()
-	var helperErr error
-	for _, h := range helpers {
-		<-h.done
-		helperErr = errors.Join(helperErr, m.retryStopHelperCleanup(context.Background(), h, defaultStopTimeout))
-	}
+	helperErr := m.joinStopHelpers(helpers)
 	m.mu.Lock()
 	tds := m.closePending
 	m.closePending = nil

@@ -119,7 +119,7 @@ func TestSYSTEMAccountUnitEndsWithItsKeeper(t *testing.T) {
 	}
 }
 
-// ExecStop logs on separately from the process it stops. The default DACL
+// Two units of one account log on separately. The default DACL
 // Windows gives an S4U token admits the account itself, so the account's
 // processes can still end each other. (taskkill.exe refuses to run under an
 // S4U logon at all, so this calls TerminateProcess from the test binary.)
@@ -157,6 +157,56 @@ func TestSYSTEMAccountUnitsShareTheProfile(t *testing.T) {
 	}
 	if err := second.Stop(5 * time.Second); err != nil {
 		t.Fatal(err)
+	}
+	waitHiveUnloaded(t, sid)
+}
+
+// An ExecStop helper runs in the account session of its invocation, and that
+// session stays until both have closed, also when the invocation closes first.
+func TestSYSTEMAccountHelperSharesTheInvocationsSession(t *testing.T) {
+	account, broker := systemAccountFixture(t)
+	main := startAs(t, broker, account, `ping -n 120 127.0.0.1`)
+	keeper := main.account.plat.keeper
+	sid := main.account.Info.SID
+	h, err := NewLauncher(broker).Start(context.Background(), StartSpec{
+		Unit:        "account-test",
+		Argv:        []string{filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", "ping -n 4 127.0.0.1 >NUL & whoami & echo %USERPROFILE%"},
+		Dir:         os.Getenv("SystemRoot"),
+		User:        account,
+		UserLogonOf: main,
+	})
+	if err != nil {
+		t.Fatalf("helper in the invocation's session: %v", err)
+	}
+	helper := h.(*winProc)
+	t.Cleanup(func() { _ = helper.Stop(5 * time.Second) })
+	if helper.account != main.account {
+		t.Fatal("helper opened an account session of its own")
+	}
+	if owner, session, _ := processIdentity(t, helper.PID()); !strings.EqualFold(owner, sid) || session != 0 {
+		t.Fatalf("helper ran as %s in session %d, want %s in session 0", owner, session, sid)
+	}
+	profile := main.account.Info.Profile
+	if err := main.Stop(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !keeper.Alive() {
+		t.Fatal("closing the invocation released the session its helper still uses")
+	}
+	out, _ := io.ReadAll(helper.Stdout())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := helper.Wait(ctx); err != nil {
+		t.Fatalf("helper after the invocation closed: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(string(out)), strings.ToLower(profile)) {
+		t.Fatalf("helper lost the profile: %q", out)
+	}
+	if err := helper.Stop(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if keeper.Alive() {
+		t.Fatal("the last close left the profile keeper running")
 	}
 	waitHiveUnloaded(t, sid)
 }

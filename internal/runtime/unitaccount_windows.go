@@ -17,10 +17,11 @@ type accountPlatform struct {
 	token       *UserToken
 	keeper      UserManagerProc
 	desktop     string
+	sharers     int // processes besides the opener that hold the session
 	closing     bool
 	closed      bool
 	keeperEnded chan struct{}
-	onExit      func()
+	onExit      []func()
 }
 
 // OpenAccountSession logs the account on, never with a stored credential, and
@@ -94,6 +95,24 @@ func openFromAccount(spec AccountSessionSpec) (*AccountSession, error) {
 		return nil, fmt.Errorf("invocation's logon: %w", err)
 	}
 	return finishOpen(spec, from.Info, tok, from.Logon, from.SessionID)
+}
+
+// share adds a holder to an open session whose profile keeper still runs, and
+// reports whether it did. Each holder calls Close once; the last one releases
+// the session. A shared session needs no logon and no keeper of its own, and so
+// no call to the Secondary Logon service, which can stop answering while
+// Windows shuts down.
+func (s *AccountSession) share() bool {
+	if s == nil {
+		return false
+	}
+	s.plat.mu.Lock()
+	defer s.plat.mu.Unlock()
+	if s.plat.closing || s.plat.closed || s.plat.keeper == nil || !s.plat.keeper.Alive() {
+		return false
+	}
+	s.plat.sharers++
+	return true
 }
 
 // duplicateToken returns a new primary token duplicated from the session's,
@@ -187,16 +206,16 @@ func (s *AccountSession) watchKeeper(keeper UserManagerProc) {
 		onExit = nil
 	}
 	s.plat.mu.Unlock()
-	if onExit != nil {
-		onExit()
+	for _, fn := range onExit {
+		fn()
 	}
 }
 
-// onKeeperExit runs fn if the profile keeper ends before Close, at once if it
-// already has.
+// onKeeperExit runs fn if the profile keeper ends before the last Close, at
+// once if it already has. fn can run after its own holder closed.
 func (s *AccountSession) onKeeperExit(fn func()) {
 	s.plat.mu.Lock()
-	s.plat.onExit = fn
+	s.plat.onExit = append(s.plat.onExit, fn)
 	ended := false
 	select {
 	case <-s.plat.keeperEnded:
@@ -229,7 +248,8 @@ func (s *AccountSession) launchIdentity() (windows.Token, *uint16, error) {
 
 // Close ends the profile keeper, which releases the desktop and lets Windows
 // unload the profile, and closes the token. Call it after the unit's
-// processes have ended. A failure keeps what remains for a retry.
+// processes have ended. A failure keeps what remains for a retry. While other
+// processes share the session it only gives up the caller's hold.
 func (s *AccountSession) Close() error {
 	if s == nil {
 		return nil
@@ -237,6 +257,10 @@ func (s *AccountSession) Close() error {
 	s.plat.mu.Lock()
 	defer s.plat.mu.Unlock()
 	if s.plat.closed {
+		return nil
+	}
+	if s.plat.sharers > 0 {
+		s.plat.sharers--
 		return nil
 	}
 	s.plat.closing = true

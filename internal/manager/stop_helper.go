@@ -15,6 +15,16 @@ import (
 
 const maxStopHelpers = 32
 
+// closeLaunchGrace bounds how long Close waits for cancelled stop-helper
+// launches that have not returned. The Windows call that creates a process as
+// another account can block for good while Windows shuts down.
+const closeLaunchGrace = 5 * time.Second
+
+// ErrLaunchPending reports that Close left a launch behind that is still inside
+// the OS. The daemon job must then stay open until the daemon process ends, so
+// that Windows ends a process the launch may still create.
+var ErrLaunchPending = errors.New("launch did not return")
+
 // A pending launch and any returned job remain owned independently of the main
 // workload and caller deadline. Retries join this attempt, never rerun ExecStop.
 type stopHelperWork struct {
@@ -24,6 +34,7 @@ type stopHelperWork struct {
 	main       runtime.Process
 	ctx        context.Context
 	cancel     context.CancelFunc
+	launched   chan struct{} // closed once the native launch has returned
 	done       chan struct{}
 	err        error            // published by closing done
 	process    runtime.Process  // manager mutex
@@ -68,7 +79,7 @@ func (m *Manager) acceptStopHelper(ctx context.Context, owner runtimeIdentity, u
 		return nil, false, fmt.Errorf("stop helper capacity %d exhausted", maxStopHelpers)
 	}
 	workCtx, cancel := context.WithCancel(ctx)
-	h := &stopHelperWork{owner: owner, invocation: rt.invocation, unit: u, main: main, ctx: workCtx, cancel: cancel, done: make(chan struct{}), reserve: reserve}
+	h := &stopHelperWork{owner: owner, invocation: rt.invocation, unit: u, main: main, ctx: workCtx, cancel: cancel, launched: make(chan struct{}), done: make(chan struct{}), reserve: reserve}
 	if m.stopHelpers == nil {
 		m.stopHelpers = make(map[*stopHelperWork]struct{})
 	}
@@ -128,21 +139,21 @@ func (m *Manager) executeStopHelper(h *stopHelperWork) {
 		env = append(env, "MAINPID="+strconv.Itoa(h.main.PID()))
 	}
 	// h.unit is the invocation's definition, so a reload that changed User=
-	// still stops this invocation as the account it ran as. An invocation on
-	// a session logon stops on a copy of its own token, which needs neither
-	// the session nor a domain controller, also after a sign-out; an S4U one
-	// logs on by S4U. The stop sequence closes the invocation's process, and
-	// its account session, only after this helper. A completed
-	// RemainAfterExit oneshot owns no process and so no token: its stop logs on
-	// as a start of the unit does.
+	// still stops this invocation as the account it ran as. The helper joins
+	// the account session of the invocation's process, which needs no logon,
+	// domain controller or new profile keeper, also after a sign-out and while
+	// Windows shuts down. The session outlasts whichever of the two ends
+	// first. A completed RemainAfterExit oneshot owns no process and so no
+	// session: its stop logs on as a start of the unit does.
 	spec := runtime.StartSpec{Unit: h.owner.name, Type: unit.TypeOneshot, Argv: append([]string(nil), svc.ExecStop...), Dir: svc.WorkingDirectory, Env: env, Limits: runtime.JobLimitsFromSpec(svc), User: svc.User}
-	if logon, _ := processLogon(h.main); logon == runtime.LogonSession {
+	if logon, _ := processLogon(h.main); logon != "" {
 		spec.UserLogonOf = h.main
 	} else if h.main == nil {
 		spec.UserSession = svc.UserSession
 	}
 	launching := m.trackLaunchingJob(&spec, processOwner{unit: h.owner.name, invocation: h.invocation, stopHelper: true}, nil)
 	p, launchErr := m.launch.Start(h.ctx, spec)
+	close(h.launched)
 	m.publishStopHelperProcess(h, p)
 	m.untrackLaunchingJob(launching)
 	var capture *journal.Capture
@@ -169,6 +180,53 @@ func (m *Manager) executeStopHelper(h *stopHelperWork) {
 	}
 	m.releaseStopHelper(h, p, errors.Join(cleanupErr, captureErr))
 	h.err = errors.Join(launchErr, waitErr, cleanupErr, captureErr)
+}
+
+// joinStopHelpers ends the cancelled helpers and waits for them. A launch still
+// inside the OS after closeLaunchGrace is left behind as ErrLaunchPending, and
+// the helpers whose launch returned share one budget for their cleanup. What
+// does not finish keeps its ownership record, so another Close joins it again.
+func (m *Manager) joinStopHelpers(helpers []*stopHelperWork) error {
+	if len(helpers) == 0 {
+		return nil
+	}
+	grace := m.clock().Timer(closeLaunchGrace)
+	defer grace.Stop()
+	expired := false
+	var result error
+	var returned []*stopHelperWork
+	for _, h := range helpers {
+		if !expired {
+			select {
+			case <-h.launched:
+			case <-grace.C():
+				expired = true
+			}
+		}
+		select {
+		case <-h.launched:
+			returned = append(returned, h)
+		default:
+			result = errors.Join(result, fmt.Errorf("%s: ExecStop %w", h.owner.name, ErrLaunchPending))
+		}
+	}
+	for _, h := range returned {
+		<-h.done // its own cleanup is bounded by the helper's reserve
+	}
+	ctx, cancel := m.clockTimeout(context.Background(), defaultStopTimeout)
+	defer cancel()
+	for _, h := range returned {
+		m.mu.Lock()
+		_, owned := m.stopHelpers[h]
+		m.mu.Unlock()
+		if !owned {
+			continue // finished on its own meanwhile
+		}
+		if err := m.retryStopHelperCleanup(ctx, h, defaultStopTimeout); err != nil {
+			result = errors.Join(result, fmt.Errorf("%s: ExecStop: %w", h.owner.name, err))
+		}
+	}
+	return result
 }
 
 func (m *Manager) retryStopHelperCleanup(ctx context.Context, h *stopHelperWork, timeout time.Duration) error {

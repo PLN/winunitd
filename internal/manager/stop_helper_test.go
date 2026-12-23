@@ -13,6 +13,7 @@ import (
 
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/runtime"
+	"github.com/PLN/winunitd/internal/timers"
 	"github.com/PLN/winunitd/internal/unit"
 )
 
@@ -594,5 +595,133 @@ func TestCloseBarrierRejectsShutdownOwnedHelper(t *testing.T) {
 	}
 	if l.calls.Load() != 0 {
 		t.Fatal("helper launched after Close's barrier")
+	}
+}
+
+// shutdownAdvancing runs ShutdownAll while the manager's clock moves on.
+func shutdownAdvancing(ctx context.Context, clock *timers.Fake, m *Manager, users *UserHost) error {
+	done := make(chan error, 1)
+	go func() { done <- ShutdownAll(ctx, m, users) }()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Millisecond):
+			clock.Advance(100 * time.Millisecond)
+		}
+	}
+}
+
+// A helper whose launch returned can still hold unfinished output. That must
+// not keep shutdown waiting either.
+func TestShutdownEndsWhileStopHelperOutputIsStuck(t *testing.T) {
+	l := &cooperativeLauncher{mode: "hung-output"}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService})
+	defer func() {
+		l.guard.Lock()
+		defer l.guard.Unlock()
+		if l.output != nil {
+			_ = l.output.Close()
+		}
+	}()
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err := shutdownAdvancing(ctx, clock, m, nil)
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "work.service: ExecStop: stop helper output finalization did not complete") {
+		t.Fatalf("shutdown with stuck stop helper output: %v", err)
+	}
+}
+
+// While Windows shuts down, the call that creates a stop helper as another
+// account can block for good. Shutdown must still end once the workloads are
+// gone, say which unit it left behind, and keep the launch owned.
+func TestShutdownEndsWhileStopHelperLaunchIsStuck(t *testing.T) {
+	l := &cooperativeLauncher{mode: "late", entered: make(chan struct{}), release: make(chan struct{})}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(l.release) }) }
+	defer unblock()
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := shutdownAdvancing(ctx, clock, m, nil)
+	if !errors.Is(err, ErrLaunchPending) || ctx.Err() != nil || !strings.Contains(err.Error(), "work.service: ExecStop launch did not return") {
+		t.Fatalf("shutdown with a stuck stop helper launch: %v", err)
+	}
+	l.guard.Lock()
+	main := l.main
+	l.guard.Unlock()
+	if main.Alive() {
+		t.Fatal("shutdown left the workload running")
+	}
+	m.mu.Lock()
+	retained := len(m.stopHelpers)
+	m.mu.Unlock()
+	if retained != 1 {
+		t.Fatal("shutdown dropped the ownership of the stuck launch")
+	}
+	unblock()
+	if err := m.CloseContext(ctx); err != nil {
+		t.Fatalf("close after the launch returned: %v", err)
+	}
+}
+
+// The cleanup budget one helper uses up must not fail another that finished
+// on its own after Close had listed it.
+func TestJoinStopHelpersSkipsFinishedHelper(t *testing.T) {
+	m, clock := managerWithFake(t, &fakeLauncher{}, nil)
+	ended := make(chan struct{})
+	close(ended)
+	stuck, output := io.Pipe()
+	defer output.Close()
+	helper := func(name string) *stopHelperWork {
+		return &stopHelperWork{owner: runtimeIdentity{name: name, record: &unitRuntime{}}, cancel: func() {}, launched: ended, done: ended}
+	}
+	held, finished := helper("held.service"), helper("finished.service")
+	held.capture = m.journal.AttachConcurrent("held.service", 1, "inv-stop", stuck, strings.NewReader(""))
+	m.mu.Lock()
+	m.stopHelpers = map[*stopHelperWork]struct{}{held: {}}
+	m.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- m.joinStopHelpers([]*stopHelperWork{held, finished}) }()
+	for {
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "held.service") || strings.Contains(err.Error(), "finished.service") {
+				t.Fatalf("join result: %v", err)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+			clock.Advance(time.Second)
+		}
+	}
+}
+
+type failingStopLauncher struct{ fakeLauncher }
+
+func (l *failingStopLauncher) Start(ctx context.Context, spec runtime.StartSpec) (runtime.Process, error) {
+	if strings.Contains(spec.Argv[0], "stop") {
+		return nil, errors.New("injected stop command failure")
+	}
+	return l.fakeLauncher.Start(ctx, spec)
+}
+
+func TestShutdownNamesEveryFailedUnit(t *testing.T) {
+	m := managerWith(t, &failingStopLauncher{}, map[string]string{"one.service": cooperativeService, "two.service": cooperativeService})
+	for _, name := range []string{"one", "two"} {
+		if _, err := m.Start(context.Background(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := ShutdownAll(context.Background(), m, nil)
+	for _, name := range []string{"one.service: ", "two.service: "} {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("shutdown error lacks %q: %v", name, err)
+		}
 	}
 }

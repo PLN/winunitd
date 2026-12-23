@@ -32,8 +32,8 @@ type AccountSessionSpec struct {
 	// Session asks for a signed-in session's token first and S4U only when
 	// there is none or its path fails (UserLogon=session-or-s4u).
 	Session bool
-	// From, if set, is the open account session of a running invocation of
-	// Account. The new session duplicates its token instead of logging on,
+	// From, if set, is the open account session of an invocation of Account
+	// that can no longer be shared. The new session duplicates its token instead of logging on,
 	// and Session is ignored. From is only read; it stays open.
 	From *AccountSession
 }

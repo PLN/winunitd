@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -149,8 +150,60 @@ func TestSessionLogonLaunchFailureAfterSignOutIsAccountError(t *testing.T) {
 	}
 }
 
-// A launch on another process's logon opens its account session from that
-// process's, without selecting a session, and its cleanup leaves the other
+type fakeKeeper struct{ ended bool }
+
+func (k *fakeKeeper) PID() int                   { return 1 }
+func (k *fakeKeeper) SID() string                { return "" }
+func (k *fakeKeeper) Alive() bool                { return !k.ended }
+func (k *fakeKeeper) Kill() error                { k.ended = true; return nil }
+func (k *fakeKeeper) Wait(context.Context) error { return nil }
+
+// A launch on another process's logon joins that process's account session: no
+// logon and no profile keeper of its own. The session outlasts whichever of
+// the two closes first. When its keeper has ended there is nothing to join; an
+// S4U launch then logs on again.
+func TestLaunchSharesAnotherProcessAccountSession(t *testing.T) {
+	injected := errors.New("injected job failure")
+	openJob := func(JobLimits) (*UnitJob, error) { return nil, injected }
+	for _, helperFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("helperFirst=%v", helperFirst), func(t *testing.T) {
+			keeper := &fakeKeeper{}
+			session := &AccountSession{Logon: LogonS4U, plat: accountPlatform{keeper: keeper}}
+			main := &winProc{account: session, logon: LogonS4U}
+			opened := 0
+			setup := processSetup{openAccount: func(spec AccountSessionSpec) (*AccountSession, error) {
+				opened++
+				if spec.From != nil || spec.Session {
+					t.Errorf("logon after the keeper ended: %+v, want plain S4U", spec)
+				}
+				return &AccountSession{Logon: LogonS4U}, nil
+			}}
+			spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserLogonOf: main}
+			helper, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup)
+			if !errors.Is(err, injected) || opened != 0 || helper.account != session || helper.logon != LogonS4U {
+				t.Fatalf("launch opened %d sessions, error %v; want the invocation's session", opened, err)
+			}
+			first, last := helper, main
+			if !helperFirst {
+				first, last = main, helper
+			}
+			if err := first.Close(); err != nil || keeper.ended {
+				t.Fatalf("first close: %v, keeper ended %v", err, keeper.ended)
+			}
+			if err := last.Close(); err != nil || !keeper.ended {
+				t.Fatalf("last close: %v, keeper ended %v", err, keeper.ended)
+			}
+
+			main.account = &AccountSession{Logon: LogonS4U, plat: accountPlatform{keeper: keeper}}
+			if _, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup); !errors.Is(err, injected) || opened != 1 {
+				t.Fatalf("launch after the keeper ended: %d logons, %v", opened, err)
+			}
+		})
+	}
+}
+
+// A launch on the session logon of a process whose account session cannot be
+// shared any more opens its own from that process's, without selecting a session, and its cleanup leaves the other
 // account session open. Once the other process is closed there is nothing to
 // copy, and the launch fails before opening anything.
 func TestLaunchOnAnotherProcessLogon(t *testing.T) {

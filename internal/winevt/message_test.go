@@ -24,6 +24,10 @@ func TestRenderAndRedactDaemonEvents(t *testing.T) {
 	if id != IDStartupFailed || kind != KindError || insert != "listen failed" {
 		t.Fatalf("startup format id=%d kind=%d insert=%q", id, kind, insert)
 	}
+	id, kind, insert = Format(journal.DaemonEventView{Code: journal.DaemonEventStopFailed, Reason: "stopping units did not finish"})
+	if id != IDStopFailed || kind != KindError || insert != "stopping units did not finish" {
+		t.Fatalf("stop format id=%d kind=%d insert=%q", id, kind, insert)
+	}
 	_, _, insert = Format(journal.DaemonEventView{
 		Code:   journal.DaemonEventStartupFailed,
 		Reason: "rejected Environment=TOKEN=1",
