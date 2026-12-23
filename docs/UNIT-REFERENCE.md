@@ -145,10 +145,10 @@ WantedBy=default.target
   controller; `UserLogon=session-or-s4u` lets a unit start without one while
   its account is signed in. `ExecStop` runs as the account the running
   invocation started with, even if a reload changed `User=` meanwhile, on that
-  invocation's own logon, profile keeper and private desktop. It logs on
-  nowhere, so it needs no domain controller. A completed
-  `RemainAfterExit=yes` oneshot holds no logon; its `ExecStop` logs on as a
-  start does.
+  invocation's own logon, profile keeper and private desktop, and so without a
+  domain controller. Two cases log on again: a completed
+  `RemainAfterExit=yes` oneshot, which holds no logon, as a start does; and an
+  S4U invocation whose profile keeper has ended, by S4U.
 - `SYSTEM`, `LocalSystem`, `NT AUTHORITY\SYSTEM` and `S-1-5-18` mean the default
   LocalSystem launch. `LocalService` and `NetworkService` are rejected, as are
   `User=` in format 1 files, in user units (a user manager already runs as its

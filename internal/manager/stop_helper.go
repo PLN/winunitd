@@ -183,8 +183,9 @@ func (m *Manager) executeStopHelper(h *stopHelperWork) {
 }
 
 // joinStopHelpers ends the cancelled helpers and waits for them. A launch still
-// inside the OS after closeLaunchGrace is left behind as ErrLaunchPending. It
-// keeps its ownership record, so another Close joins it again.
+// inside the OS after closeLaunchGrace is left behind as ErrLaunchPending, and
+// the helpers whose launch returned share one budget for their cleanup. What
+// does not finish keeps its ownership record, so another Close joins it again.
 func (m *Manager) joinStopHelpers(helpers []*stopHelperWork) error {
 	if len(helpers) == 0 {
 		return nil
@@ -193,6 +194,7 @@ func (m *Manager) joinStopHelpers(helpers []*stopHelperWork) error {
 	defer grace.Stop()
 	expired := false
 	var result error
+	var returned []*stopHelperWork
 	for _, h := range helpers {
 		if !expired {
 			select {
@@ -203,11 +205,19 @@ func (m *Manager) joinStopHelpers(helpers []*stopHelperWork) error {
 		}
 		select {
 		case <-h.launched:
-			// The launch returned, so what remains is the bounded cleanup.
-			<-h.done
-			result = errors.Join(result, m.retryStopHelperCleanup(context.Background(), h, defaultStopTimeout))
+			returned = append(returned, h)
 		default:
 			result = errors.Join(result, fmt.Errorf("%s: ExecStop %w", h.owner.name, ErrLaunchPending))
+		}
+	}
+	for _, h := range returned {
+		<-h.done // its own cleanup is bounded by the helper's reserve
+	}
+	ctx, cancel := m.clockTimeout(context.Background(), defaultStopTimeout)
+	defer cancel()
+	for _, h := range returned {
+		if err := m.retryStopHelperCleanup(ctx, h, defaultStopTimeout); err != nil {
+			result = errors.Join(result, fmt.Errorf("%s: ExecStop: %w", h.owner.name, err))
 		}
 	}
 	return result

@@ -5,28 +5,48 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/PLN/winunitd/internal/timers"
 )
 
-// shutdownPhases names what each half of a pass is doing, so that a deadline
-// can say what did not finish.
+// shutdownPhases keeps what each half of a pass is doing and the errors it has
+// returned so far, so that a deadline can say what did not finish without
+// losing what already failed.
 type shutdownPhases struct {
-	system, users atomic.Pointer[string]
+	mu            sync.Mutex
+	system, users string // empty once done
+	failed        error
 }
 
-func (p *shutdownPhases) pending() string {
+// next records err and moves half to its next phase. An expired ctx ended the
+// step early, so its phase stays.
+func (p *shutdownPhases) next(ctx context.Context, half *string, name string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	*half = name
+	p.failed = errors.Join(p.failed, err)
+}
+
+// expired describes a pass that ctx ended, or is nil when nothing was pending.
+func (p *shutdownPhases) expired(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var names []string
-	for _, half := range []*atomic.Pointer[string]{&p.system, &p.users} {
-		if name := half.Load(); name != nil && *name != "" {
-			names = append(names, *name)
+	for _, name := range []string{p.system, p.users} {
+		if name != "" {
+			names = append(names, name)
 		}
 	}
-	return strings.Join(names, " and ")
+	if len(names) == 0 {
+		return nil
+	}
+	return errors.Join(p.failed, fmt.Errorf("%s did not finish: %w", strings.Join(names, " and "), ctx.Err()))
 }
-
-func setPhase(half *atomic.Pointer[string], name string) { half.Store(&name) }
 
 // ShutdownAll seals both admission domains before either begins teardown. System
 // and user cleanup share one caller deadline and progress independently. Success
@@ -46,7 +66,7 @@ func ShutdownAll(ctx context.Context, units *Manager, users *UserHost) error {
 	}
 	for {
 		var ownsPass atomic.Bool
-		var phases shutdownPhases
+		phases := shutdownPhases{system: "closing admission"}
 		err := stops.wait(ctx, timers.DefaultClock(), stopKey{allSystem: units, allUsers: users}, 0, func() error {
 			ownsPass.Store(true)
 			return shutdownAllPass(ctx, units, users, &phases)
@@ -54,12 +74,10 @@ func ShutdownAll(ctx context.Context, units *Manager, users *UserHost) error {
 		if ctx.Err() == nil && !ownsPass.Load() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			continue
 		}
-		if pending := phases.pending(); pending != "" && ctx.Err() != nil {
-			late := fmt.Errorf("%s did not finish: %w", pending, ctx.Err())
-			if err == ctx.Err() {
+		if ctx.Err() != nil && ownsPass.Load() {
+			if late := phases.expired(ctx); late != nil {
 				return late
 			}
-			return errors.Join(late, err)
 		}
 		return errors.Join(err, ctx.Err())
 	}
@@ -87,17 +105,14 @@ func shutdownAllPass(ctx context.Context, units *Manager, users *UserHost, phase
 		units.mu.Unlock()
 	}
 	results := make(chan error, 2)
-	setPhase(&phases.system, "stopping units")
-	setPhase(&phases.users, "stopping user managers")
+	phases.next(ctx, &phases.system, "stopping units", nil)
+	phases.next(ctx, &phases.users, "stopping user managers", nil)
 	go func() {
-		err := units.Shutdown(ctx)
-		if ctx.Err() == nil {
-			setPhase(&phases.system, "closing the system manager")
-		}
-		err = errors.Join(err, units.CloseContext(ctx))
-		if ctx.Err() == nil {
-			setPhase(&phases.system, "")
-		}
+		stopErr := units.Shutdown(ctx)
+		phases.next(ctx, &phases.system, "closing the system manager", stopErr)
+		closeErr := units.CloseContext(ctx)
+		phases.next(ctx, &phases.system, "", closeErr)
+		err := errors.Join(stopErr, closeErr)
 		if err != nil {
 			err = fmt.Errorf("system manager shutdown: %w", err)
 		}
@@ -105,9 +120,7 @@ func shutdownAllPass(ctx context.Context, units *Manager, users *UserHost, phase
 	}()
 	go func() {
 		err := users.Shutdown(ctx)
-		if ctx.Err() == nil {
-			setPhase(&phases.users, "")
-		}
+		phases.next(ctx, &phases.users, "", err)
 		if err != nil {
 			err = fmt.Errorf("user host shutdown: %w", err)
 		}

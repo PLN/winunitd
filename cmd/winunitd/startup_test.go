@@ -104,3 +104,25 @@ func TestNoteStopFailureWritesDaemonLog(t *testing.T) {
 		}
 	}
 }
+
+// A record that hangs inside the OS neither keeps the service from ending nor
+// the other record from being written.
+func TestStopRecordsAreBoundedAndIndependent(t *testing.T) {
+	stuck := make(chan struct{})
+	defer close(stuck)
+	written := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		runBounded(ctx, func() { <-stuck }, func() { close(written) })
+		close(returned)
+	}()
+	for name, done := range map[string]chan struct{}{"other record": written, "wait": returned} {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("a stuck record blocked the %s", name)
+		}
+	}
+}

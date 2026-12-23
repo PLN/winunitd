@@ -29,18 +29,31 @@ func noteStartupFailure(base string, m *manager.Manager, err error) {
 		winevt.EmitStartupFailure(err.Error())
 		return
 	}
-	if !recordClosedDaemonLog(base, ev) {
+	log, openErr := journal.OpenDaemonLog(base, nil)
+	if openErr != nil {
 		winevt.EmitStartupFailure(err.Error())
+		return
 	}
+	log.SetEmitter(winevt.Emit)
+	log.Record(ev)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = log.CloseContext(ctx)
 }
 
-// maxStopFailures bounds the events one failed stop records.
-const maxStopFailures = 8
+const (
+	// maxStopFailures bounds the events one failed stop records.
+	maxStopFailures = 8
+	// stopRecordLimit bounds the time a failed stop spends on recording them.
+	stopRecordLimit = 3 * time.Second
+)
 
 // noteStopFailure records why the daemon did not stop cleanly, one event per
 // failure. A service has no standard error, so without this the reason is lost
 // with the process. The manager has closed its daemon log by then, or is still
-// stuck before that, so this opens the log again.
+// stuck before that, so this opens the log again. The log file and the Windows
+// event log are written side by side: neither can keep the other from its
+// record, nor the service from ending.
 func noteStopFailure(base string, err error) {
 	if err == nil || strings.TrimSpace(base) == "" {
 		return
@@ -54,11 +67,37 @@ func noteStopFailure(base string, err error) {
 			events = append(events, journal.DaemonEvent{Code: journal.DaemonEventStopFailed, Reason: reason})
 		}
 	}
-	if recordClosedDaemonLog(base, events...) {
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), stopRecordLimit)
+	defer cancel()
+	runBounded(ctx, func() {
+		log, err := journal.OpenDaemonLog(base, nil)
+		if err != nil {
+			return
+		}
+		for _, ev := range events {
+			log.Record(ev)
+		}
+		_ = log.CloseContext(ctx)
+	}, func() {
+		for _, ev := range events {
+			winevt.Emit(journal.DaemonEventView{Code: ev.Code, Reason: ev.Reason})
+		}
+	})
+}
+
+// runBounded runs every step at once and returns when all have ended or ctx
+// has. A step still inside the OS is left to the end of the process.
+func runBounded(ctx context.Context, steps ...func()) {
+	done := make(chan struct{}, len(steps))
+	for _, step := range steps {
+		go func() { step(); done <- struct{}{} }()
 	}
-	for _, ev := range events {
-		winevt.Emit(journal.DaemonEventView{Code: ev.Code, Reason: ev.Reason})
+	for range steps {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
@@ -76,21 +115,4 @@ func stopFailureReason(line string) string {
 		return reason
 	}
 	return "a failure whose text the log does not accept"
-}
-
-// recordClosedDaemonLog opens the daemon log just long enough to write events.
-// It reports false when the log cannot be opened. The wait is bounded.
-func recordClosedDaemonLog(base string, events ...journal.DaemonEvent) bool {
-	log, err := journal.OpenDaemonLog(base, nil)
-	if err != nil {
-		return false
-	}
-	log.SetEmitter(winevt.Emit)
-	for _, ev := range events {
-		log.Record(ev)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = log.CloseContext(ctx)
-	return true
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/runtime"
+	"github.com/PLN/winunitd/internal/timers"
 	"github.com/PLN/winunitd/internal/unit"
 )
 
@@ -597,6 +598,43 @@ func TestCloseBarrierRejectsShutdownOwnedHelper(t *testing.T) {
 	}
 }
 
+// shutdownAdvancing runs ShutdownAll while the manager's clock moves on.
+func shutdownAdvancing(ctx context.Context, clock *timers.Fake, m *Manager, users *UserHost) error {
+	done := make(chan error, 1)
+	go func() { done <- ShutdownAll(ctx, m, users) }()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Millisecond):
+			clock.Advance(100 * time.Millisecond)
+		}
+	}
+}
+
+// A helper whose launch returned can still hold unfinished output. That must
+// not keep shutdown waiting either.
+func TestShutdownEndsWhileStopHelperOutputIsStuck(t *testing.T) {
+	l := &cooperativeLauncher{mode: "hung-output"}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService})
+	defer func() {
+		l.guard.Lock()
+		defer l.guard.Unlock()
+		if l.output != nil {
+			_ = l.output.Close()
+		}
+	}()
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err := shutdownAdvancing(ctx, clock, m, nil)
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "work.service: ExecStop: stop helper output finalization did not complete") {
+		t.Fatalf("shutdown with stuck stop helper output: %v", err)
+	}
+}
+
 // While Windows shuts down, the call that creates a stop helper as another
 // account can block for good. Shutdown must still end once the workloads are
 // gone, say which unit it left behind, and keep the launch owned.
@@ -611,18 +649,7 @@ func TestShutdownEndsWhileStopHelperLaunchIsStuck(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- ShutdownAll(ctx, m, nil) }()
-	<-l.entered
-	var err error
-	for waiting := true; waiting; {
-		select {
-		case err = <-done:
-			waiting = false
-		case <-time.After(5 * time.Millisecond):
-			clock.Advance(time.Second)
-		}
-	}
+	err := shutdownAdvancing(ctx, clock, m, nil)
 	if !errors.Is(err, ErrLaunchPending) || ctx.Err() != nil || !strings.Contains(err.Error(), "work.service: ExecStop launch did not return") {
 		t.Fatalf("shutdown with a stuck stop helper launch: %v", err)
 	}

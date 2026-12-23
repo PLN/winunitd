@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,9 @@ func TestShutdownAllDeadlineJoinsBlockedDecision(t *testing.T) {
 		cancel()
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("blocked decision ignored caller deadline: %v", err)
+		}
+		if i == 0 && !strings.Contains(err.Error(), "closing admission did not finish") {
+			t.Errorf("deadline does not name the blocked phase: %v", err)
 		}
 		h.stops.mu.Lock()
 		pending := h.stops.pending[stopKey{allUsers: h}]
@@ -129,6 +133,31 @@ func TestShutdownAllSystemProgressDuringUnknownUserLookup(t *testing.T) {
 	awaitNativeWork(t, done)
 	if err := ShutdownAll(context.Background(), m, h); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A deadline in one half must not hide what already failed in the other.
+func TestShutdownAllDeadlineKeepsEarlierFailure(t *testing.T) {
+	l := &cooperativeLauncher{mode: "late", entered: make(chan struct{}), release: make(chan struct{})}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService})
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(l.release)
+	defer close(release)
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	h := NewUserHost(UserHostConfig{QueryToken: func(uint32) (*runtime.UserToken, error) {
+		close(entered)
+		<-release
+		return nil, runtime.ErrNoUserToken
+	}})
+	go h.Logon(1)
+	awaitNativeWork(t, entered)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := shutdownAdvancing(ctx, clock, m, h)
+	if !errors.Is(err, ErrLaunchPending) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopping user managers did not finish") {
+		t.Fatalf("deadline result: %v", err)
 	}
 }
 
