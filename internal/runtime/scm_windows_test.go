@@ -296,7 +296,18 @@ func TestHostStopPendingWaitHintAndCheckPoint(t *testing.T) {
 }
 
 func TestHostPreservesFailureJoinedWithCancellation(t *testing.T) {
-	for _, failed := range []bool{false, true} {
+	// A failed stop is a failure exit, to which SCM's recovery action applies,
+	// except while Windows shuts down: a manager restarted then only delays it.
+	for _, tc := range []struct {
+		cmd            svc.Cmd
+		failed, report bool
+	}{
+		{svc.Stop, false, false},
+		{svc.Stop, true, true},
+		{svc.PreShutdown, true, false},
+		{svc.Shutdown, true, false},
+	} {
+		failed := tc.failed
 		h := &host{run: func(ctx context.Context) error {
 			<-ctx.Done()
 			if failed {
@@ -305,7 +316,7 @@ func TestHostPreservesFailureJoinedWithCancellation(t *testing.T) {
 			return ctx.Err()
 		}}
 		requests := make(chan svc.ChangeRequest, 1)
-		requests <- svc.ChangeRequest{Cmd: svc.Stop}
+		requests <- svc.ChangeRequest{Cmd: tc.cmd}
 		changes := make(chan svc.Status, 64)
 		type result struct {
 			specific bool
@@ -315,8 +326,8 @@ func TestHostPreservesFailureJoinedWithCancellation(t *testing.T) {
 		go func() { specific, code := h.Execute(nil, requests, changes); done <- result{specific, code} }()
 		select {
 		case got := <-done:
-			if got.specific != failed || (got.code != 0) != failed {
-				t.Fatalf("failed=%v result=%+v", failed, got)
+			if got.specific != tc.report || (got.code != 0) != tc.report {
+				t.Fatalf("%+v result=%+v", tc, got)
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatal("SCM shutdown did not return")

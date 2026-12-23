@@ -15,6 +15,10 @@ import (
 	"unicode/utf8"
 )
 
+// MaxDaemonReasonBytes is the longest reason the daemon log keeps; a longer one
+// is omitted.
+const MaxDaemonReasonBytes = maxDaemonFieldBytes
+
 const (
 	// DaemonDirName is the machine-data child that holds the daemon log.
 	DaemonDirName = "daemon"
@@ -26,6 +30,8 @@ const (
 	DaemonEventOpen              = "daemon.open"
 	DaemonEventClose             = "daemon.close"
 	DaemonEventStartupFailed     = "daemon.startup-failed"
+	// DaemonEventStopFailed records why the daemon could not stop cleanly.
+	DaemonEventStopFailed = "daemon.stop-failed"
 	// DaemonEventAdmissionHeld records that this manager start admits no
 	// work, for example below the compatibility floor. The reason is the
 	// short summary; status admissionHold carries the details.
@@ -605,7 +611,7 @@ func encodeDaemonEvent(ev DaemonEvent) ([]byte, DaemonEventView, bool) {
 
 func knownDaemonCode(code string) bool {
 	switch code {
-	case DaemonEventLifecycleRejected, DaemonEventStartLimit, DaemonEventOpen, DaemonEventClose, DaemonEventStartupFailed, DaemonEventAdmissionHeld:
+	case DaemonEventLifecycleRejected, DaemonEventStartLimit, DaemonEventOpen, DaemonEventClose, DaemonEventStartupFailed, DaemonEventStopFailed, DaemonEventAdmissionHeld:
 		return true
 	default:
 		return false

@@ -123,23 +123,35 @@ func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*
 			return nil, &AccountError{Account: spec.User, Err: exeErr}
 		}
 		accountSpec := AccountSessionSpec{Account: spec.User, Exe: exe, Daemon: l.daemon, Session: spec.UserSession}
+		var account *AccountSession
+		shared := false
 		if spec.UserLogonOf != nil {
 			from, _ := spec.UserLogonOf.(*winProc)
-			if accountSpec.From = from.accountSession(); accountSpec.From == nil {
-				return nil, &AccountError{Account: spec.User, Err: errors.New("the invocation's account session is gone")}
+			account = from.accountSession()
+			shared = account.share()
+			if !shared && (from == nil || from.logon != LogonS4U) {
+				// The logon of a signed-in session cannot be repeated: copy the
+				// token while the invocation still holds it.
+				if accountSpec.From = account; account == nil {
+					return nil, &AccountError{Account: spec.User, Err: errors.New("the invocation's account session is gone")}
+				}
 			}
 		}
-		account, openErr := setup.openAccount(accountSpec)
-		p.account = account
-		if openErr != nil {
-			return p, &AccountError{Account: spec.User, Err: openErr}
+		if !shared {
+			var openErr error
+			account, openErr = setup.openAccount(accountSpec)
+			if openErr != nil {
+				p.account = account
+				return p, &AccountError{Account: spec.User, Err: openErr}
+			}
 		}
+		p.account = account
 		p.logon, p.logonSession = account.Logon, account.SessionID
 		defer func() {
 			// A launch that fails because its session signed out is an account
 			// failure, to which Restart= applies; the next start selects again.
 			// A launch on another process's logon selected no session.
-			if err != nil && accountSpec.From == nil && p.logon == LogonSession && !setup.signedIn(p.logonSession, account.Info.SID) {
+			if err != nil && !shared && accountSpec.From == nil && p.logon == LogonSession && !setup.signedIn(p.logonSession, account.Info.SID) {
 				err = &AccountError{Account: spec.User, Err: &sessionGoneError{ID: p.logonSession, Cause: err}}
 			}
 		}()

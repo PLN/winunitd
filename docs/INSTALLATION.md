@@ -88,6 +88,12 @@ That is the largest day count the WiX utility extension can store. Manual
 `winunitd install` still uses an infinite failure-count reset. The package
 sets a 180-second preshutdown value.
 
+A stop that fails ends the service with an error, so the recovery action
+applies to it. While Windows shuts down it does not: the manager then reports a
+normal exit, because a restart would only delay the shutdown and the next boot
+starts the service anyway. The failure is recorded as `daemon.stop-failed`
+([daemon log](OPERATIONS.md#durable-daemon-log)).
+
 ## Servicing a running manager
 
 Repair, upgrade, and uninstall run an embedded helper before Windows
@@ -194,8 +200,8 @@ For a direct upgrade from an affected manager, drain it first during a
 planned outage:
 
 1. Make sure units can stop and start again. A `User=` unit of a domain
-   account needs its domain controller for an S4U logon, for `ExecStop` and
-   for the start after the upgrade.
+   account needs its domain controller for an S4U logon, for the start after
+   the upgrade and, up to 0.6.1, for `ExecStop`.
 2. Pause external automation that can start or restart these services. Stop
    any timer, path, registry or event-log unit that can trigger them with
    `winctl stop <trigger-unit>`.

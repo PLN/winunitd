@@ -169,7 +169,8 @@ directory is mode 0700 and the file is mode 0600.
 
 Records are one JSON object per line, version 1, with a closed set of event
 codes (`lifecycle.rejected`, `lifecycle.start-limit`, `daemon.open`,
-`daemon.close`, `daemon.startup-failed`, `daemon.admission-held`). Persisted fields are only the allowlist: code, timestamp,
+`daemon.close`, `daemon.startup-failed`, `daemon.stop-failed`,
+`daemon.admission-held`). Persisted fields are only the allowlist: code, timestamp,
 unit, invocation, operation, configuration revision, load, active, and health
 state, a short reason, restart attempt, and start-limit burst/remaining.
 Unknown keys are ignored. A field that contains an environment assignment, a
@@ -200,6 +201,16 @@ Shutdown asks the writer to drain only after native cleanup has been joined,
 then waits at most two seconds and no longer than the caller's close deadline.
 A stalled sink returns from that wait without blocking lifecycle decisions or
 native cleanup; the writer still releases the file after the sink returns.
+
+`daemon.close` marks the start of the final cleanup, not its end. If the stop
+then fails or runs out of time, `daemon.stop-failed` records follow it, one per
+failure and at most eight, each naming the phase or unit in its reason. They
+also appear in the Application log as event 1005. A stop that records none
+ended cleanly.
+
+An `ExecStop` launch that Windows never answers does not hold the manager. Once
+units and user managers have stopped, the manager waits five seconds more for
+it, records `<unit>: ExecStop launch did not return` and ends.
 
 ### Restart budget and timer storage
 

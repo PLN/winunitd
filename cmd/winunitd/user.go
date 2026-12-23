@@ -91,7 +91,7 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		noteStartupFailure(baseDir, nil, err)
 		return err
 	}
-	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(m, job, nil, stderr)) }()
+	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, m, job, nil, stderr)) }()
 
 	rel, err := m.Reload()
 	if err != nil {

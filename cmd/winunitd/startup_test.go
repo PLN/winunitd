@@ -76,3 +76,31 @@ func TestNoteStartupFailureUsesOpenManagerLog(t *testing.T) {
 		t.Fatalf("emitter missed startup failure: %+v", seen)
 	}
 }
+
+// A failed stop leaves one readable record per failure, also for text that is
+// longer than the log keeps or that it does not accept.
+func TestNoteStopFailureWritesDaemonLog(t *testing.T) {
+	root := t.TempDir()
+	noteStopFailure(root, nil)
+	if _, err := os.Stat(journal.DaemonLogPath(root)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a clean stop wrote the daemon log: %v", err)
+	}
+	noteStopFailure(root, errors.Join(
+		errors.New("shutdown: work.service: ExecStop launch did not return"),
+		errors.New("close daemon job: "+strings.Repeat("x", 300)),
+		errors.New("rejected Environment=TOKEN=1"),
+	))
+	body, err := os.ReadFile(journal.DaemonLogPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if strings.Count(text, journal.DaemonEventStopFailed) != 3 || strings.Contains(text, "TOKEN") {
+		t.Fatalf("stop failure records:\n%s", text)
+	}
+	for _, want := range []string{"work.service: ExecStop launch did not return", "close daemon job: xxx", "does not accept"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("records lack %q:\n%s", want, text)
+		}
+	}
+}

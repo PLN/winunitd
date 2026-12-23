@@ -71,10 +71,11 @@ type StartSpec struct {
 	// in session 0 either way.
 	UserSession bool
 	// UserLogonOf, if set, is a running process of User started by this
-	// launcher. The new process runs on a duplicate of the token its account
-	// session holds, in an account session of its own, and nothing logs on:
-	// the ExecStop helper of a session-logon invocation. UserSession is then
-	// ignored. The process's own account session is only read.
+	// launcher, for the ExecStop helper of its invocation. The new process
+	// shares that process's account session and nothing logs on; the session
+	// is released when both have closed. If the session cannot be shared any
+	// more, a session logon's token is duplicated into an account session of
+	// its own, and an S4U logon is repeated.
 	UserLogonOf Process
 }
 

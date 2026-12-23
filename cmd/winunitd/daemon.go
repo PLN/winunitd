@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/manager"
@@ -95,7 +96,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessions 
 		summary, _, _ := strings.Cut(hold, ":")
 		m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventAdmissionHeld, Reason: summary})
 	}
-	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(m, job, host, stderr)) }()
+	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, m, job, host, stderr)) }()
 
 	rel, loadErr := m.Reload()
 	if loadErr != nil {
@@ -219,10 +220,15 @@ func startUserReconciliation(ctx context.Context, host *manager.UserHost) <-chan
 	return done
 }
 
-func finish(m *manager.Manager, job *runtime.DaemonJob, host *manager.UserHost, stderr io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), runtime.PreshutdownTimeout)
+// stopBudget leaves time to record a failed stop before SCM's own limit.
+const stopBudget = runtime.PreshutdownTimeout - 5*time.Second
+
+func finish(baseDir string, m *manager.Manager, job *runtime.DaemonJob, host *manager.UserHost, stderr io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), stopBudget)
 	defer cancel()
-	return finishContext(ctx, m, job, host, stderr)
+	err := finishContext(ctx, m, job, host, stderr)
+	noteStopFailure(baseDir, err)
+	return err
 }
 
 // All shutdown phases share the SCM stop window. Expiration is a failure;
@@ -236,15 +242,21 @@ func finishContext(ctx context.Context, m *manager.Manager, job *runtime.DaemonJ
 			result = errors.Join(result, wrapped)
 		}
 	}
-	record("shutdown", manager.ShutdownAll(ctx, m, host))
-	if job != nil {
+	err := manager.ShutdownAll(ctx, m, host)
+	record("shutdown", err)
+	// Closing the job first ends its kill-on-close. With a launch still inside
+	// the OS that stays in force until this process ends.
+	if job != nil && !errors.Is(err, manager.ErrLaunchPending) {
 		err := job.CloseContext(ctx)
 		record("close daemon job", err)
 		if err == nil && daemonJob == job {
 			daemonJob = nil
 		}
 	}
-	return errors.Join(result, ctx.Err())
+	if err := ctx.Err(); err != nil && !errors.Is(result, err) {
+		result = errors.Join(result, err)
+	}
+	return result
 }
 
 func watchClock(ctx context.Context, m *manager.Manager, clock <-chan struct{}) {

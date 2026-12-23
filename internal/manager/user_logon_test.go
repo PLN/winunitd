@@ -211,10 +211,9 @@ func TestUserLogonStatusAndStopHelper(t *testing.T) {
 		logon      string
 		session    uint32
 		statusLine string
-		ownLogon   bool
 	}{
-		{runtime.LogonSession, 2, "logon: session 2", true},
-		{runtime.LogonS4U, 0, "logon: s4u", false},
+		{runtime.LogonSession, 2, "logon: session 2"},
+		{runtime.LogonS4U, 0, "logon: s4u"},
 	} {
 		t.Run(tc.logon, func(t *testing.T) {
 			launch := &sessionLauncher{logon: tc.logon, session: tc.session}
@@ -233,9 +232,8 @@ func TestUserLogonStatusAndStopHelper(t *testing.T) {
 			if _, err := m.Stop("work"); err != nil {
 				t.Fatal(err)
 			}
-			// The stop helper of an invocation on a session logon runs on that
-			// invocation's token and logs on nowhere; an S4U one logs on by S4U.
-			if h := launch.helpers(); len(h) != 1 || h[0].UserSession || h[0].User != `EXAMPLE\alice` || !onLogonOf(h[0], st.MainPID, tc.ownLogon) {
+			// The stop helper runs on its invocation's logon and logs on nowhere.
+			if h := launch.helpers(); len(h) != 1 || h[0].UserSession || h[0].User != `EXAMPLE\alice` || !onLogonOf(h[0], st.MainPID, true) {
 				t.Fatalf("stop helper %+v", h)
 			}
 			if st := unitStatus(t, m); st.UserLogon != "" || st.UserSession != 0 {

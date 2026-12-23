@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -133,6 +134,9 @@ func TestFinishDeadlineRetainsUnclosedDaemonJob(t *testing.T) {
 	case err := <-done:
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("finish result: %v", err)
+		}
+		if !strings.Contains(err.Error(), "stopping user managers did not finish") {
+			t.Fatalf("the deadline error does not name its phase: %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("finish ignored shared deadline")

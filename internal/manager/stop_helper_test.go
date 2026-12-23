@@ -596,3 +596,50 @@ func TestCloseBarrierRejectsShutdownOwnedHelper(t *testing.T) {
 		t.Fatal("helper launched after Close's barrier")
 	}
 }
+
+// While Windows shuts down, the call that creates a stop helper as another
+// account can block for good. Shutdown must still end once the workloads are
+// gone, say which unit it left behind, and keep the launch owned.
+func TestShutdownEndsWhileStopHelperLaunchIsStuck(t *testing.T) {
+	l := &cooperativeLauncher{mode: "late", entered: make(chan struct{}), release: make(chan struct{})}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(l.release) }) }
+	defer unblock()
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ShutdownAll(ctx, m, nil) }()
+	<-l.entered
+	var err error
+	for waiting := true; waiting; {
+		select {
+		case err = <-done:
+			waiting = false
+		case <-time.After(5 * time.Millisecond):
+			clock.Advance(time.Second)
+		}
+	}
+	if !errors.Is(err, ErrLaunchPending) || ctx.Err() != nil || !strings.Contains(err.Error(), "work.service: ExecStop launch did not return") {
+		t.Fatalf("shutdown with a stuck stop helper launch: %v", err)
+	}
+	l.guard.Lock()
+	main := l.main
+	l.guard.Unlock()
+	if main.Alive() {
+		t.Fatal("shutdown left the workload running")
+	}
+	m.mu.Lock()
+	retained := len(m.stopHelpers)
+	m.mu.Unlock()
+	if retained != 1 {
+		t.Fatal("shutdown dropped the ownership of the stuck launch")
+	}
+	unblock()
+	if err := m.CloseContext(ctx); err != nil {
+		t.Fatalf("close after the launch returned: %v", err)
+	}
+}

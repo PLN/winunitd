@@ -284,7 +284,12 @@ func (h *host) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<-
 					for {
 						select {
 						case err := <-errc:
-							if err != nil && !IsCancellation(err) {
+							// SCM runs the recovery action for any failure
+							// exit, also one while Windows shuts down. The
+							// manager it would start again then can only delay
+							// the shutdown; the next boot starts it anyway. The
+							// failure itself is in the daemon log.
+							if err != nil && !IsCancellation(err) && c.Cmd == svc.Stop {
 								return true, 1
 							}
 							return false, 0
