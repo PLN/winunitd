@@ -45,10 +45,16 @@ type UserHostConfig struct {
 	// session admission, reconciliation and linger starts. Policy changes,
 	// revocation and cleanup remain available. See manager Config.
 	AdmissionHold string
+	// StopLimit is how long a manager may take to stop after it was asked.
+	// Zero selects runtime.UserManagerStopLimit.
+	StopLimit time.Duration
+	// ReportStop, if set, records a manager that did not stop in order while
+	// the host is open. TakeStopReports returns those of a shutdown.
+	ReportStop func(reason string)
 }
 
 // UserHost is SID-keyed (one manager per user), not session-keyed.
-// First interactive logon starts the manager. Last logoff kills it
+// First interactive logon starts the manager. Last logoff stops it
 // unless the user is lingering.
 type UserHost struct {
 	hostID               string
@@ -57,6 +63,10 @@ type UserHost struct {
 	admissionRevision    uint64
 	admissionError       string
 	closed               bool
+	life                 context.Context // ends when the host closes
+	endLife              context.CancelFunc
+	stopBy               time.Time // of all managers, once closed
+	stopReports          []error   // of the shutdown, until taken
 	ops                  unitOps
 	stops                stopSet
 	cfg                  UserHostConfig
@@ -94,6 +104,9 @@ type userInstance struct {
 	// aliveAt is the last time a liveness check saw proc running. Recovery
 	// counts only startedAt..aliveAt as running time, never time after exit.
 	aliveAt time.Time
+	// A manager is asked to stop once; stopBy is zero when that was not possible.
+	stopAsked bool
+	stopBy    time.Time
 }
 
 // NewUserHost creates a host. Call Listen after the system manager is up.
@@ -122,6 +135,9 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	if cfg.StopLimit == 0 {
+		cfg.StopLimit = runtime.UserManagerStopLimit
+	}
 	policy, err := cfg.Admission.validated()
 	if err != nil {
 		cfg.Logf("user admission: %v", err)
@@ -146,6 +162,7 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 		sessionObservations: make(map[uint32]userSessionObservation),
 		lingerRecords:       make(map[string]runtime.LingerRecord),
 	}
+	h.life, h.endLife = context.WithCancel(context.Background())
 	if cfg.LingerDir != "" {
 		h.store = OpenLingerStore(cfg.LingerDir)
 	}
@@ -372,7 +389,7 @@ func (h *UserHost) sidFromToken(tok *runtime.UserToken) string {
 }
 
 // Logoff records that a session ended. If that SID has no remaining
-// sessions and is not lingering, the user manager is killed.
+// sessions and is not lingering, the user manager is stopped.
 func (h *UserHost) Logoff(sessionID uint32) {
 	if h == nil {
 		return
@@ -382,7 +399,7 @@ func (h *UserHost) Logoff(sessionID uint32) {
 		return
 	}
 	if err := h.stopUser(context.Background(), sid, true); err != nil {
-		h.cfg.Logf("kill user manager %s: %v", sid, err)
+		h.cfg.Logf("stop user manager %s: %v", sid, err)
 	}
 }
 
@@ -439,7 +456,7 @@ func (h *UserHost) EnableLinger(user string) (*protocol.LingerResult, error) {
 }
 
 // DisableLinger removes the linger record. If no session remains, the
-// manager is killed. If the user is still logged on, the manager stays
+// manager is stopped, and this waits for it. If the user is still logged on, the manager stays
 // until last logoff (P1 behavior).
 func (h *UserHost) DisableLinger(user string) (*protocol.LingerResult, error) {
 	if h == nil {
@@ -454,7 +471,9 @@ func (h *UserHost) DisableLinger(user string) (*protocol.LingerResult, error) {
 	}
 
 	result := &protocol.LingerResult{SID: rec.SID, User: rec.Name, Lingering: false}
-	if err := h.stopUser(context.Background(), rec.SID, true); err != nil {
+	ctx, cancel := h.stopContext(context.Background())
+	defer cancel()
+	if err := h.stopUser(ctx, rec.SID, true); err != nil {
 		return result, protocol.ErrFailed(err.Error())
 	}
 	return result, nil
@@ -627,7 +646,7 @@ func (h *UserHost) ensureRunning(sid string, tok *runtime.UserToken, stillWanted
 func (h *UserHost) stopUser(ctx context.Context, sid string, onlyIdle bool) error {
 	unlock, err := h.ops.lockContext(ctx, sid)
 	if err != nil {
-		return err
+		return fmt.Errorf("user manager %s: its start or stop in progress did not finish: %w", sid, err)
 	}
 	defer unlock()
 	return h.stopUserLocked(ctx, sid, onlyIdle)
@@ -670,15 +689,12 @@ func (h *UserHost) cleanupUserInstance(ctx context.Context, sid string, inst *us
 		return nil
 	}
 	proc := h.acceptUserCleanup(inst)
-	err := h.stops.wait(ctx, timers.DefaultClock(), stopKey{user: proc}, defaultStopTimeout, func() error {
-		if err := proc.Kill(); err != nil {
-			return err
-		}
-		if proc.Alive() {
-			return fmt.Errorf("user manager remains alive after termination")
-		}
-		return nil
+	err := h.stops.wait(ctx, timers.DefaultClock(), stopKey{user: proc}, h.cfg.StopLimit+userStopSettle, func() error {
+		return h.endUserManager(sid, inst, proc)
 	})
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("the stop of user manager %s has not finished: %w", sid, err)
+	}
 	h.applyUserCleanup(sid, inst, err, retainRecovery)
 	return err
 }
@@ -745,7 +761,7 @@ func (h *UserHost) Close() {
 	if h == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultStopTimeout)
+	ctx, cancel := h.stopContext(context.Background())
 	defer cancel()
 	if err := h.Shutdown(ctx); err != nil {
 		h.cfg.Logf("user host shutdown: %v", err)

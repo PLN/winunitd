@@ -55,6 +55,9 @@ func (c *Control) enterMaintenance(ctx context.Context, p protocol.MaintenancePa
 		go func(attempt *maintenanceAttempt) {
 			err := ShutdownAll(runCtx, c.Units, c.Users)
 			cancel()
+			if reports := c.Users.TakeStopReports(); reports != nil && c.ReportStops != nil {
+				c.ReportStops(reports)
+			}
 			c.maintenance.Lock()
 			attempt.err = err
 			close(attempt.done)

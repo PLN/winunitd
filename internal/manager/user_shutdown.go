@@ -11,7 +11,14 @@ const userShutdownWorkers = 4
 // One retained pass owns this bounded worker group. A blocked SID gate does not
 // delay every other user's stop, and retries join rather than duplicate workers.
 func (h *UserHost) shutdownPass(ctx context.Context) error {
-	sids := h.acceptUserShutdown()
+	managers := h.acceptUserShutdown()
+	// Ask all before waiting for any: they share one moment, however many there
+	// are. One whose launch still has to return is terminated then.
+	sids := make([]string, 0, len(managers))
+	for sid, inst := range managers {
+		h.askUserManager(sid, inst)
+		sids = append(sids, sid)
+	}
 	h.mu.Lock()
 	dispatch := h.idleDispatch
 	h.mu.Unlock()

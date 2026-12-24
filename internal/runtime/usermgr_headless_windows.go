@@ -146,6 +146,7 @@ func createHeadlessUserManager(tok windows.Token, spec UserManagerSpec, job *Dae
 		return p, err
 	}
 	p.unassigned = false
+	p.createStopEvent(spec)
 	if spec.suspended != nil {
 		spec.suspended(p.pid)
 	}

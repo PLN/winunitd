@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -138,7 +139,7 @@ func (h *UserHost) applyUserLaunch(sid string, inst *userInstance, proc runtime.
 		}
 	} else if err != nil {
 		inst.uncertain = true
-	} else {
+	} else if !superseded {
 		inst.startedAt = now
 	}
 	return superseded
@@ -187,20 +188,20 @@ func (h *UserHost) applyUserCleanup(sid string, inst *userInstance, err error, r
 	}
 }
 
-func (h *UserHost) acceptUserShutdown() []string {
+func (h *UserHost) acceptUserShutdown() map[string]*userInstance {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sealShutdownLocked()
-	sids := make([]string, 0, len(h.bySID))
-	for sid := range h.bySID {
-		sids = append(sids, sid)
-	}
-	return sids
+	return maps.Clone(h.bySID)
 }
 
 // Caller holds h.mu. No token, profile, filesystem or process work occurs here.
 func (h *UserHost) sealShutdownLocked() {
-	h.closed = true
+	if !h.closed {
+		h.closed = true
+		h.stopBy = time.Now().Add(h.cfg.StopLimit)
+		h.endLife()
+	}
 	if d := h.idleDispatch; d != nil {
 		d.cancel()
 		select {

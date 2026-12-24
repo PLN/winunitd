@@ -12,8 +12,11 @@ import (
 // verbs. User managers use Manager directly (linger methods stay on the
 // system pipe).
 type Control struct {
-	Units       *Manager
-	Users       *UserHost
+	Units *Manager
+	Users *UserHost
+	// ReportStops, if set, records the user managers that a maintenance stop
+	// had to terminate, after the system log has closed.
+	ReportStops func(error)
 	maintenance maintenanceState
 }
 

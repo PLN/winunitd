@@ -27,8 +27,11 @@ func TestMain(m *testing.M) {
 		if err := os.WriteFile(path, []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 			os.Exit(1)
 		}
-		for {
-			time.Sleep(time.Hour)
+		for { // until its ExecStop, if it has one, creates this
+			if _, err := os.Stat(path + ".end"); err == nil {
+				os.Exit(0)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	if path := os.Getenv("WINUNITD_USER_ONESHOT"); path != "" {
@@ -55,12 +58,32 @@ func TestMain(m *testing.M) {
 			}
 			return protocol.ListenPipeSDDL(name, sddl)
 		}
+		if path := os.Getenv("WINUNITD_TEST_STOP_FILE"); path != "" {
+			userStopRequested = func() (<-chan struct{}, error) { return fileAppears(path), nil }
+		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	if base := os.Getenv("WINUNITD_TEST_STUCK_LISTENER"); base != "" {
 		os.Exit(serveWithStuckListener(base))
 	}
 	os.Exit(m.Run())
+}
+
+// fileAppears stands in for the stop event, which only SYSTEM can create.
+func fileAppears(path string) <-chan struct{} {
+	asked := make(chan struct{})
+	appeared := func() bool { _, err := os.Stat(path); return err == nil }
+	if appeared() {
+		close(asked)
+		return asked
+	}
+	go func() {
+		for !appeared() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		close(asked)
+	}()
+	return asked
 }
 
 // stuckListener is a control pipe whose close never returns.

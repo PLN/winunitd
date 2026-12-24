@@ -101,8 +101,9 @@ func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 			d.active++
 			h.mu.Unlock()
 			go func(sid string, r *userIdleRequest, revision uint64, unlock func()) {
-				// The native stop remains owned by stopSet and bySID if this
-				// worker's wait expires. Independent users then get capacity.
+				// The stop remains owned by stopSet and bySID, with its whole
+				// limit, if this worker's wait expires. Independent users then
+				// get capacity.
 				ctx, cancel := context.WithTimeout(d.ctx, time.Second)
 				err := h.stopUserLocked(ctx, sid, true)
 				cancel()
