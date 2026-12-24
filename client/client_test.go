@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -134,8 +135,13 @@ func TestCancellationClosesClient(t *testing.T) {
 		<-entered
 		cancel()
 	}()
-	if _, err := c.Start(ctx, "app"); !errors.Is(err, context.Canceled) {
+	_, err := c.Start(ctx, "app")
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled start: %v", err)
+	}
+	// The expired deadline that interrupts the I/O is not the caller's.
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a canceled start looks like a timeout: %v", err)
 	}
 	if _, err := c.Status(bounded(t), ""); !errors.Is(err, ErrClosed) {
 		t.Fatalf("after an interrupted request: %v", err)

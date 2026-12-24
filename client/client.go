@@ -3,7 +3,9 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -114,6 +116,11 @@ func (c *Client) do(ctx context.Context, request func() error) error {
 	}
 	_ = c.Close()
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		// A cancellation interrupts the I/O through an expired deadline. Its
+		// error matches context.DeadlineExceeded, so only its text is kept.
+		if errors.Is(ctxErr, context.Canceled) && errors.Is(err, os.ErrDeadlineExceeded) {
+			return fmt.Errorf("%w\n%v", ctxErr, err)
+		}
 		return errors.Join(ctxErr, err)
 	}
 	// The connection deadline can fire before the context's own timer.
