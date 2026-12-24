@@ -332,6 +332,7 @@ func (m *Manager) recordInvocation(effect *launchEffect, invocation, userSID str
 		rt.invocationUnit = effect.unit
 		rt.invocationRevision = effect.revision
 		rt.invocation = invocation
+		rt.removed = false
 		rt.invocationUserSID = userSID
 		rt.invocationLogon, rt.invocationSession, rt.sessionEnded = "", 0, false
 		rt.launchingSession, rt.launchLogoffs = false, nil

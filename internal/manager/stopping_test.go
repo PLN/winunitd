@@ -363,6 +363,11 @@ func TestRestartRefusedByStopHelperIsTakenUp(t *testing.T) {
 // Removing a unit's file while its stop helper runs ends Restart= for that
 // invocation, also when a unit of that name returns before the helper ends.
 func TestRemovedUnitForgetsRestartRefusedLater(t *testing.T) {
+	t.Run("returns after the refusal", func(t *testing.T) { testRemovedUnitRestart(t, false) })
+	t.Run("returns before the refusal", func(t *testing.T) { testRemovedUnitRestart(t, true) })
+}
+
+func testRemovedUnitRestart(t *testing.T, early bool) {
 	l := &cooperativeLauncher{mode: "late", entered: make(chan struct{}), release: make(chan struct{})}
 	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService + "Restart=always\nRestartSec=2s\n"})
 	if _, err := m.Start(context.Background(), "work"); err != nil {
@@ -380,15 +385,23 @@ func TestRemovedUnitForgetsRestartRefusedLater(t *testing.T) {
 	if _, err := m.Reload(); err != nil {
 		t.Fatal(err)
 	}
+	readd := func() {
+		writeUnit(t, m.cfg.UnitsDir(), "work.service", boundWorker)
+		if _, err := m.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if early {
+		readd()
+	}
 	clock.Advance(4 * time.Second)
 	waitCond(t, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return rt.state == core.Failed && rt.proc == nil && rt.cleanup == cleanupHelper
 	})
-	writeUnit(t, m.cfg.UnitsDir(), "work.service", boundWorker)
-	if _, err := m.Reload(); err != nil {
-		t.Fatal(err)
+	if !early {
+		readd()
 	}
 	close(l.release)
 	waitCond(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return len(m.stopHelpers) == 0 })
@@ -413,4 +426,43 @@ func TestResourceLimitKeepsTheExitStatus(t *testing.T) {
 			t.Errorf("message for %v = %q, want %q", tc.err, got, tc.want)
 		}
 	}
+}
+
+// A restart cancelled while a dependent unit is still stopping starts nothing,
+// and the unit that has already stopped stays that way.
+func TestCancelledRestartLeavesTheStoppedUnitStopped(t *testing.T) {
+	launch := &phasedOperationLauncher{
+		entered: make(chan string, 2),
+		release: map[string]chan struct{}{"peer.service": make(chan struct{}), "alpha.service": make(chan struct{})},
+	}
+	close(launch.release["peer.service"])
+	m := managerWith(t, launch, map[string]string{
+		"peer.service":  boundWorker,
+		"alpha.service": "[Unit]\nRequires=peer.service\nBefore=peer.service\n" + boundWorker,
+	})
+	if _, err := m.Start(context.Background(), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := m.Restart(context.Background(), "peer"); done <- err }()
+	for name := range launch.entered {
+		if name == "alpha.service" {
+			break
+		}
+	}
+	waitState(t, m, "peer.service", core.Inactive)
+	st, err := m.Status("peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CancelOperation(context.Background(), st.Unit.LastOperationID); err != nil {
+		t.Fatal(err)
+	}
+	close(launch.release["alpha.service"])
+	if err := waitErr(t, done); err == nil {
+		t.Fatal("a cancelled restart reported success")
+	} else {
+		waitOperationErrorCompleted(t, m, err)
+	}
+	assertState(t, m, "peer.service", core.Inactive)
 }

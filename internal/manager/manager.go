@@ -899,7 +899,10 @@ func (m *Manager) executeStartOperation(ctx context.Context, name string, origin
 	if stopPlan != nil {
 		run, err := stopPlan.ExecuteStop(ctx, core.StopFunc(m.stopAcceptedUnitCtx))
 		stopErr = unitStopErrors(run, err)
-		if err != nil {
+		if err == nil && stopErr == nil {
+			stopErr = ctx.Err()
+		}
+		if err != nil || ctx.Err() != nil {
 			return nil, protocol.ErrFailed(waitFailMessage(stopErr))
 		}
 		// Only dependent units failed to stop. The others start again, and the

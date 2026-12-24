@@ -24,6 +24,7 @@ type unitRuntime struct {
 	enabled            bool
 	targets            []string
 	unavailable        bool // latest reload has no valid configuration for this record
+	removed            bool // a reload during this invocation had none
 	operations         int  // in-flight lifecycle calls retain the record across reload
 
 	state             core.State
@@ -136,11 +137,10 @@ type refusedRestart struct {
 }
 
 // rememberRestart keeps a restart that Restart= wants for an invocation whose
-// own process is gone, when its stop helper is what still blocks it. A unit
-// whose file was removed has none, also when the file returns before the helper
-// ends.
+// own process is gone, when its stop helper is what still blocks it. After its
+// file was removed there is none, also when a unit of that name has returned.
 func (rt *unitRuntime) rememberRestart(request recoveryRequest) {
-	if rt.stopHelper != nil && rt.proc == nil && !rt.stopping && !rt.unavailable {
+	if rt.stopHelper != nil && rt.proc == nil && !rt.stopping && !rt.removed {
 		rt.refusedRestart = &refusedRestart{helper: rt.stopHelper, request: request}
 	}
 }
