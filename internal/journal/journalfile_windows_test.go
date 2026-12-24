@@ -436,6 +436,7 @@ func TestReopenedJournalLeavesArchivePermissionsAlone(t *testing.T) {
 	if err := os.WriteFile(archive, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	owner := journalFileOwner(t, archive) // Administrators when elevated
 	for _, message := range []string{"first", "second"} {
 		if err := s.append(Entry{Unit: name, Message: message}); err != nil {
 			t.Fatal(err)
@@ -444,7 +445,7 @@ func TestReopenedJournalLeavesArchivePermissionsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		if message == "first" {
-			assertJournalFileProtected(t, archive)
+			assertJournalFileRepaired(t, archive, owner)
 			setTestDACL(t, archive, "D:P(A;;FA;;;WD)")
 		}
 	}
