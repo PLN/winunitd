@@ -426,3 +426,29 @@ func TestJournalSystemImpersonationCannotOwnNewFile(t *testing.T) {
 		t.Fatalf("impersonated create left a file: %v", err)
 	}
 }
+
+// Every restart of a unit opens its journal again. The archives were protected
+// the first time, so their permissions are not written again.
+func TestReopenedJournalLeavesArchivePermissionsAlone(t *testing.T) {
+	s := testStore(t)
+	const name = "looping.service"
+	archive := s.path(name) + ".1"
+	if err := os.WriteFile(archive, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []string{"first", "second"} {
+		if err := s.append(Entry{Unit: name, Message: message}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.syncAndRetireUnit(name); err != nil {
+			t.Fatal(err)
+		}
+		if message == "first" {
+			assertJournalFileProtected(t, archive)
+			setTestDACL(t, archive, "D:P(A;;FA;;;WD)")
+		}
+	}
+	if !dACLAllowsWellKnown(t, archive, windows.WinWorldSid) {
+		t.Fatal("reopening the journal wrote the archive's permissions again")
+	}
+}

@@ -52,13 +52,19 @@ func (s *Store) syncAndRetireUnit(name string) error {
 		u.timer = nil
 	}
 	u.f, u.w = nil, nil
+	u.retireLocked()
+	return nil
+}
+
+// retireLocked gives up a record that has no open file and nothing to write.
+func (u *unitFile) retireLocked() {
 	u.retired = true
+	s := u.store
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.files[u.unit] == u {
 		delete(s.files, u.unit)
 	}
-	s.mu.Unlock()
-	return nil
 }
 
 // RetainNames protects per-name counters for loaded and retained manager units.
