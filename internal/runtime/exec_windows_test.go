@@ -94,6 +94,14 @@ func readLine(t *testing.T, r io.Reader, timeout time.Duration) string {
 	}
 }
 
+// readLastLine reads a line and closes the stream, because Stop waits for the
+// reader of one that is still open.
+func readLastLine(t *testing.T, r io.ReadCloser, timeout time.Duration) string {
+	t.Helper()
+	defer r.Close()
+	return readLine(t, r, timeout)
+}
+
 func parseChildPID(t *testing.T, line string) int {
 	t.Helper()
 	var pid int
@@ -290,11 +298,11 @@ func TestStopKillFailurePreservesProcessHandle(t *testing.T) {
 
 func TestStdoutStderrAttached(t *testing.T) {
 	p := startHelper(t, "hello", unit.TypeSimple, 0)
-	line := readLine(t, p.Stdout(), 5*time.Second)
+	line := readLastLine(t, p.Stdout(), 5*time.Second)
 	if line != "hello-stdout" {
 		t.Fatalf("stdout = %q", line)
 	}
-	errLine := readLine(t, p.Stderr(), 5*time.Second)
+	errLine := readLastLine(t, p.Stderr(), 5*time.Second)
 	if errLine != "hello-stderr" {
 		t.Fatalf("stderr = %q", errLine)
 	}
@@ -306,7 +314,7 @@ func TestGrandchildCannotBreakAway(t *testing.T) {
 	if line1 != "breakaway-denied" {
 		t.Fatalf("breakaway result = %q (want breakaway-denied)", line1)
 	}
-	line2 := readLine(t, p.Stdout(), 5*time.Second)
+	line2 := readLastLine(t, p.Stdout(), 5*time.Second)
 	child := parseChildPID(t, line2)
 	in, err := p.Job().Contains(child)
 	if err != nil {
@@ -370,7 +378,7 @@ func TestOneshotFailureReturnsExitStatus(t *testing.T) {
 
 func TestStopKillsUnitJobTree(t *testing.T) {
 	p := startHelper(t, "spawn", unit.TypeSimple, 0)
-	line := readLine(t, p.Stdout(), 5*time.Second)
+	line := readLastLine(t, p.Stdout(), 5*time.Second)
 	child := parseChildPID(t, line)
 	childHandle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(child))
 	if err != nil {
@@ -388,7 +396,7 @@ func TestStopKillsUnitJobTree(t *testing.T) {
 
 func TestKilledJobEmptiesBeforeProcessHandleClose(t *testing.T) {
 	p := startHelper(t, "spawn", unit.TypeSimple, 0)
-	_ = parseChildPID(t, readLine(t, p.Stdout(), 5*time.Second))
+	_ = parseChildPID(t, readLastLine(t, p.Stdout(), 5*time.Second))
 	if err := p.Job().Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +540,7 @@ func TestStopClosesJobAdmissionBeforeExitCapture(t *testing.T) {
 	// job would be refused (#284). The property under test is that a running
 	// member survives closed admission until termination.
 	p := startHelper(t, "hello", unit.TypeSimple, 0).(*winProc)
-	if got := readLine(t, p.Stdout(), 5*time.Second); got != "hello-stdout" {
+	if got := readLastLine(t, p.Stdout(), 5*time.Second); got != "hello-stdout" {
 		t.Fatalf("helper start-up line = %q", got)
 	}
 	j := p.job

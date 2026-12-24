@@ -457,9 +457,12 @@ func (p *winProc) accountSession() *AccountSession {
 	return p.account
 }
 
-func (p *winProc) Stdout() io.ReadCloser { return p.stdout }
+// Stdout hands out the stream: whoever takes it reads it to its end or closes
+// it, because Stop waits for that.
+func (p *winProc) Stdout() io.ReadCloser { return p.stdout.handOut() }
 
-func (p *winProc) Stderr() io.ReadCloser { return p.stderr }
+// Stderr is handed out as Stdout is.
+func (p *winProc) Stderr() io.ReadCloser { return p.stderr.handOut() }
 
 func (p *winProc) Alive() bool {
 	if p == nil {
@@ -481,6 +484,33 @@ func (p *winProc) Wait(ctx context.Context) error {
 	return p.wait(ctx)
 }
 
+// outputDrainLimit is the longest Stop waits for the readers of the output
+// after the job has ended.
+const outputDrainLimit = 2 * time.Second
+
+// drainOutput waits until the readers of the streams that were handed out have
+// read them to the end. The job has ended, so that end comes at once, unless a
+// process outside the job holds the pipe.
+func (p *winProc) drainOutput(limit time.Duration) {
+	p.mu.Lock()
+	outputs := []*ownedOutput{p.stdout, p.stderr}
+	p.mu.Unlock()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, o := range outputs {
+		if o == nil || !o.handedOut.Load() {
+			continue
+		}
+		select {
+		case <-o.ended:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+// Stop ends the job, lets the readers take the last output, and then closes the
+// handles. A retry after a failed close does not wait for the readers again.
 func (p *winProc) Stop(timeout time.Duration) error {
 	if p == nil {
 		return nil
@@ -498,6 +528,10 @@ func (p *winProc) Stop(timeout time.Duration) error {
 		return p.closeHandles()
 	}
 	if !p.stopConfirmed {
+		if timeout <= 0 {
+			timeout = 2 * time.Second
+		}
+		deadline := time.Now().Add(timeout)
 		if p.unassigned && p.Alive() {
 			if err := windows.TerminateProcess(p.process, 1); err != nil {
 				return fmt.Errorf("terminate unassigned process: %w", err)
@@ -508,10 +542,7 @@ func (p *winProc) Stop(timeout time.Duration) error {
 				return err
 			}
 		}
-		if timeout <= 0 {
-			timeout = 2 * time.Second
-		}
-		waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		waitCtx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
 		if err := p.wait(waitCtx); err != nil {
 			var exited *ExitStatus
@@ -525,6 +556,9 @@ func (p *winProc) Stop(timeout time.Duration) error {
 			}
 		}
 		p.stopConfirmed = true
+		// Half of the rest at most: the caller still closes the handles and
+		// writes the journal within the same limit.
+		p.drainOutput(min(outputDrainLimit, time.Until(deadline)/2))
 	}
 	return p.closeHandles()
 }

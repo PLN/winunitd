@@ -186,20 +186,23 @@ func OpenDaemonLog(root string, write func([]byte) error) (*DaemonLog, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
+	size, _, tailErr := repairJournalTail(f)
 	l := &DaemonLog{
 		root: root, path: path, archive: path + ".1",
 		recent: readDaemonTail(f),
-		size:   st.Size(),
+		size:   size,
 		wake:   make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 		file:   f,
 		write:  write,
+	}
+	if tailErr != nil {
+		// A full disk must not keep the daemon from starting. The writer opens
+		// and repairs the file again before its next record.
+		l.noteError(tailErr)
+		_ = f.Close()
+		l.file = nil
 	}
 	go l.loop()
 	return l, nil
@@ -427,12 +430,9 @@ func (l *DaemonLog) writeOne(line []byte) error {
 		}
 	}
 	if l.file == nil {
-		f, err := openContained(l.root, l.path)
-		if err != nil {
+		if err := l.reopen(); err != nil {
 			return err
 		}
-		l.file = f
-		l.size = 0
 	}
 	if l.size+int64(len(line)+1) > maxDaemonFileBytes {
 		if err := l.rotate(); err != nil {
@@ -483,12 +483,22 @@ func (l *DaemonLog) rotate() error {
 	if err := os.Rename(l.path, l.archive); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return l.reopen()
+}
+
+// reopen opens the current file, which after a failed rotation is still the
+// full one, and ends a line that an interrupted write left behind.
+func (l *DaemonLog) reopen() error {
 	f, err := openContained(l.root, l.path)
 	if err != nil {
 		return err
 	}
-	l.file = f
-	l.size = 0
+	size, _, err := repairJournalTail(f)
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	l.file, l.size = f, size
 	return nil
 }
 

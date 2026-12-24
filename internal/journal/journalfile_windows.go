@@ -82,6 +82,28 @@ func openJournalFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
+// openJournalRead opens one journal generation for a reader. Delete sharing lets
+// the writer rename or remove the file meanwhile; os.Open does not grant it.
+func openJournalRead(path string) (*os.File, error) {
+	native, err := journalNativePath(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	h, err := windows.CreateFile(
+		native,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
 // protectJournalArchive applies the journal descriptor to an existing archive
 // left by an older version. Archives rotated by this version already carry it.
 func protectJournalArchive(path string) error {

@@ -10,4 +10,6 @@ func openJournalFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 }
 
+func openJournalRead(path string) (*os.File, error) { return os.Open(path) }
+
 func protectJournalArchive(string) error { return nil }

@@ -521,6 +521,28 @@ func TestStopBudgetReservesParentDeadline(t *testing.T) {
 	}
 }
 
+type timedStopProcess struct {
+	runtime.Process
+	timeout time.Duration
+}
+
+func (p *timedStopProcess) Stop(timeout time.Duration) error { p.timeout = timeout; return nil }
+
+// The process gets what ExecStop left of the limit, because it divides that
+// between ending the job, the last output and closing.
+func TestStopPassesTheRemainingBudgetToTheProcess(t *testing.T) {
+	m, clock := managerWithFake(t, &fakeLauncher{}, map[string]string{})
+	ctx := m.withClockBudget(context.Background(), 15*time.Second)
+	clock.Advance(12 * time.Second)
+	p := &timedStopProcess{}
+	if err := m.stopProcessContext(ctx, p, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if p.timeout != 3*time.Second {
+		t.Fatalf("process stop got %v of the remaining 3s", p.timeout)
+	}
+}
+
 // Shutdown seals admission before its stop pass. That pass must still run the
 // invocation's ExecStop, while a stop outside the pass stays refused.
 func TestShutdownRunsExecStopAfterSealingAdmission(t *testing.T) {

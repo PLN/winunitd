@@ -717,6 +717,11 @@ func (c *cli) logs(args []string) int {
 		if err != nil {
 			return c.rpcError(err)
 		}
+		if got.More && (got.Cursor == "" || got.Cursor == cursor) {
+			// The same page would come back forever.
+			fmt.Fprintf(c.stderr, "winctl logs: the manager reports more lines after cursor %q but does not move past it; not all lines are shown\n", cursor)
+			return 1
+		}
 		if len(got.Entries) > 0 {
 			c.printLogsEntries(got)
 			printed = true
