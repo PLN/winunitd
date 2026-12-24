@@ -30,7 +30,8 @@ Type=oneshot
 		t.Fatal(err)
 	}
 	waitWindowsCount(t, count, 1, 8*time.Second)
-	waitUntil(t, 2*time.Second, func() bool {
+	// A race build takes a second to exit, and one write may start it twice.
+	waitUntil(t, 10*time.Second, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		proc := m.procOfLocked("foo.service")
