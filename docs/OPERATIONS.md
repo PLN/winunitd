@@ -149,14 +149,13 @@ coordinator while it records a rejection. Manager close joins accepted journal
 records.
 
 The same rejection is also queued to the durable daemon log when that log is
-open. Environment assignments, credential or store URIs, and parser dumps are
-not written to either surface; the unit-journal line keeps the event code and
-the daemon log omits the forbidden field. The same accepted daemon-log record
+open. Both keep the whole text. The same accepted daemon-log record
 is also reported to the Windows Application log when the product installer has
 registered the `winunitd` source. That source uses the message table inside
-`winunitd.exe`. Event text follows the allowlist: environment assignments,
-credential or store URIs, and parser dumps are omitted. The unit journal stays
-the workload stream. `daemon.log` stays the durable file. The Application log
+`winunitd.exe`. More accounts can read that log, so a text of more than 160
+bytes, or one with an environment assignment, a credential or store URI or a
+quoted unit file, is withheld there; the event then says where to find it. The
+unit journal stays the workload stream. `daemon.log` stays the durable file. The Application log
 is the Windows-visible lifecycle and startup channel.
 
 ### Durable daemon log
@@ -170,13 +169,12 @@ directory is mode 0700 and the file is mode 0600.
 Records are one JSON object per line, version 1, with a closed set of event
 codes (`lifecycle.rejected`, `lifecycle.start-limit`, `daemon.open`,
 `daemon.close`, `daemon.startup-failed`, `daemon.stop-failed`,
-`daemon.admission-held`, `configuration.warning`). Persisted fields are only the
-allowlist: code, timestamp, unit, invocation, operation, configuration revision,
-load, active, and health state, a short reason, restart attempt, and start-limit
+`daemon.admission-held`, `configuration.warning`). Persisted fields are only
+these: code, timestamp, unit, invocation, operation, configuration revision,
+load, active, and health state, a reason, restart attempt, and start-limit
 burst/remaining.
-Unknown keys are ignored. A field that contains an environment assignment, a
-credential or store URI, a parser location, or a newline is omitted. Reasons
-longer than 160 bytes are omitted. Each encoded record is at most 1024 bytes.
+Unknown keys are ignored. A reason is kept as one line of at most 1024 bytes and
+ends with `…` when it was cut. Each encoded record is at most 4096 bytes.
 
 The reason of `daemon.open` identifies the build, for example
 `version 0.3.0 commit <revision>`, with ` modified` appended for a build
@@ -185,14 +183,17 @@ install, repair, upgrade or rollback, therefore records which build ran. The
 existing reason field keeps the record readable by older and newer managers.
 The Application event for `daemon.open` does not include it.
 
-Enqueue holds no file I/O. The queue admits 32 records or 16 KiB, whichever
+Enqueue holds no file I/O. The queue admits 32 records or 64 KiB, whichever
 comes first, and further records increment `daemonLogDroppedRecords` and
-`daemonLogDroppedBytes`. Write failures increment `daemonLogErrors` and retain
+`daemonLogDroppedBytes`; only the close record always gets a place. Write failures increment `daemonLogErrors` and retain
 a short `daemonLogLastError`. Those counters, plus at most 16 recent accepted
 events, are machine `status` observations. They are not copied into snapshot,
-and reading them does not touch the file. Startup reads at most 16 KiB of an
+and reading them does not touch the file. Startup reads at most 64 KiB of an
 existing tail so a restart can show recent lines; that read is not on the
-status or snapshot path.
+status or snapshot path. `winctl status` shows each event with its local time and
+reason. It leaves out events from before the previous run, configuration warnings
+from before the last accepted reload, and a start limit of a unit that has started
+since; the file keeps them.
 
 The current file rotates before a write would pass 256 KiB, keeping one
 previous generation beside it. Both names stay inside the daemon directory.
@@ -216,8 +217,17 @@ at most and can itself fail, so a missing record does not prove a clean stop.
 `configuration.warning` names a unit with a [configuration
 problem](#configuration-problems) or a [stop order
 conflict](#stop-order-conflicts), and appears in the Application log as event
-1006. A reason the log would omit is replaced by a short one that points to
-`winctl status`, which always has the full text.
+1006. `winctl status` always has the full text.
+
+### When winunitd itself crashes
+
+The trace of a crash goes to `<base-dir>\daemon\crash.txt`. The next start moves it
+to `crash.prev.txt`, so that a later crash does not overwrite it at once, and
+records `previous run crashed: <cause>` as `daemon.stop-failed` and event 1005. A
+previous run of the system manager that left neither a close record nor a trace is
+reported there too, as `previous run ended without closing`: it was killed, or the
+machine lost power. A user manager does not report that, because the system manager
+ends it that way at a sign-out.
 
 Three things that Windows may never answer do not hold the stop of the manager:
 

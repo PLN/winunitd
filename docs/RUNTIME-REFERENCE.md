@@ -121,6 +121,22 @@ Machine status reports `unitDirectory`.
 stop, also when only a dependent of the named unit failed to. A restart then
 still starts the units again first.
 
+`winctl status UNIT` shows what happened to the unit, as far as this manager has
+seen it:
+
+| Line | Meaning |
+| --- | --- |
+| `Started` | When the main process of the current or last invocation was created; without a process, when the start succeeded. |
+| `Restarts` | Automatic restarts since the last start that was not automatic. |
+| `Last exit` | Time, exit code and reason of the last exit, also after a later start. |
+| `Journal`, `Journal error` | Lost log lines and storage errors of the unit since this manager started. |
+
+The protocol has them as `startedAt`, `restarts`, `lastExitAt`, `lastExitCode` and
+`lastExitReason`. They start empty with each manager; the [unit's
+log](#history-of-a-unit) keeps the history. Machine status also names sessions
+whose user manager could not be started, and why `user-admission.json` could not be
+loaded.
+
 Start/stop/restart replies and admitted failures include `OperationID`; unit
 status exposes `LastOperationID`. Use `winctl operation ID` to query that
 transaction's outcome independently of current unit state. The manager retains
@@ -350,6 +366,21 @@ Capture uses a bounded writer queue: at most 4 MiB of pending message data per i
 Unit status exposes cumulative `logDroppedRecords`, `logDroppedBytes` (normalized message bytes, excluding line endings), `logStorageErrors`, and `logLastStorageError`. Counters reset with the manager. Drop counters cover rejected fragments and pending records abandoned by a failed close. Sync failures or external file damage can lose additional data. Do not treat continuation metadata as proof of a complete line after loss.
 
 Journal waits honor their context during capture and sync; close waits up to five seconds, returns an error on timeout, and retains file ownership for cleanup if storage recovers. After an interrupted append, reopening the journal adds a missing newline before new records and reports the repair; existing bytes are preserved. During a live write failure, each file retains the exact unwritten suffix of its current batch (at most 4 KiB or one larger serialized record) and retries with a 1 to 30 second backoff. New records for that file are rejected and counted while recovery is pending. A recovered write resumes without reopening or duplicating the retained record. Actual volume exhaustion and automatic recovery passed on a disposable Server Core baseline copy; see [R1 evidence](R1-EVIDENCE.md). Fairness under aggregate overload remains pending.
+
+### History of a unit
+
+The log of a unit also tells what happened to it, in lines of the stream `daemon`:
+`started`, `exited`, `ended` (by a limit, a watchdog or a sign-out), `restart in`,
+`start failed`, `stopped by request` and `stop failed`, with the exit code and the
+reason. Such a line has the time of the event itself, so it can stand after a line
+with a later time. A target has these lines too.
+
+A unit in a restart loop gets its own lines for five restarts in a row, and then one
+summary every ten minutes, such as `restarted 214 times since 2026-12-24 10:12:03;
+last exit: exit status 3`. The loop ends when the unit runs for a minute, is stopped
+or started by hand, or is not restarted any more. The last end always gets its line.
+
+### Reading logs
 
 ```text
 winctl logs UNIT [--follow] [--since <when>]
