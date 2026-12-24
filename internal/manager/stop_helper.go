@@ -16,8 +16,9 @@ import (
 const maxStopHelpers = 32
 
 // closeLaunchGrace bounds how long Close waits for cancelled stop-helper
-// launches that have not returned. The Windows call that creates a process as
-// another account can block for good while Windows shuts down.
+// launches that have not returned, and Shutdown for cancelled starts. The
+// Windows call that creates a process as another account can block for good
+// while Windows shuts down.
 const closeLaunchGrace = 5 * time.Second
 
 // ErrLaunchPending reports that Close left a launch behind that is still inside
@@ -117,6 +118,12 @@ func (m *Manager) releaseStopHelper(h *stopHelperWork, p runtime.Process, err er
 		rt.setCleanup(cleanupHelper, false)
 	}
 	rt.operations--
+	if refused := rt.refusedRestart; refused != nil && refused.helper == h {
+		rt.refusedRestart = nil
+		if work := m.acceptRecoveryLocked(refused.request); work != nil {
+			go m.runRecovery(work)
+		}
+	}
 }
 
 func (m *Manager) executeStopHelper(h *stopHelperWork) {

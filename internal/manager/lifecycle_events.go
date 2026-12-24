@@ -139,6 +139,10 @@ type processExitCompletion struct {
 func (e processExitCompletion) message() string {
 	switch {
 	case e.limitHit:
+		var st *runtime.ExitStatus
+		if errors.As(e.waitErr, &st) {
+			return joinDetail(core.ReasonResourceLimit, st.Error())
+		}
 		return core.ReasonResourceLimit
 	case e.waitErr == nil:
 		return "exit status 0"
@@ -162,15 +166,21 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 	if !event.owner.currentLocked(m) {
 		return nil
 	}
-	if event.process != nil && !m.releaseExitedProcessLocked(event, joinDetail(message, event.faults)) {
-		return nil
-	}
 	if rt.sessionEnded && !event.limitHit {
 		// Killed because its session signed out before it was active.
 		kind, message = core.ExitFailure, sessionEndReason(rt.invocationSession)
 	}
 	svc := event.service
-	if svc != nil && svc.Type == unit.TypeOneshot && svc.RemainAfterExit && kind == core.ExitSuccess {
+	completed := svc != nil && svc.Type == unit.TypeOneshot && svc.RemainAfterExit && kind == core.ExitSuccess
+	restart := svc != nil && !completed && core.ShouldRestart(svc.Restart, kind)
+	request := recoveryRequest{owner: event.owner, delay: restartDelay(svc)}
+	if event.process != nil && !m.releaseExitedProcessLocked(event, joinDetail(message, event.faults)) {
+		if restart {
+			rt.rememberRestart(request)
+		}
+		return nil
+	}
+	if completed {
 		return nil
 	}
 	if !rt.stopping {
@@ -181,10 +191,10 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 	if rt.step(core.EventMainExited) {
 		rt.err = joinDetail(message, event.faults)
 	}
-	if svc == nil || !core.ShouldRestart(svc.Restart, kind) {
+	if !restart {
 		return nil
 	}
-	return m.acceptRecoveryLocked(recoveryRequest{owner: event.owner, delay: restartDelay(svc)})
+	return m.acceptRecoveryLocked(request)
 }
 
 // watchdogEffect is an accepted cleanup instruction. The worker only performs
@@ -246,7 +256,13 @@ func (m *Manager) applyWatchdogCleanup(event watchdogCleanup) bool {
 	rt.proc = nil
 	rt.setCleanup(cleanupWorkload, false)
 	rt.terminated = false
-	return !rt.cleanupPending()
+	if !rt.cleanupPending() {
+		return true
+	}
+	if u := event.effect.unit; u != nil && u.Service != nil && core.ShouldRestart(u.Service.Restart, event.effect.kind) {
+		rt.rememberRestart(recoveryRequest{owner: owner, delay: restartDelay(u.Service)})
+	}
+	return false
 }
 
 // processExitEffect captures cleanup policy before the worker leaves the

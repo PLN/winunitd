@@ -96,14 +96,48 @@ func (m *Manager) shutdownPass(ctx context.Context) error {
 		return errors.Join(err, ctx.Err())
 	}
 	m.warnStopConflict(plan)
-	run, err := plan.ExecuteStop(shutdownStopContext(ctx, m), core.StopFunc(m.stopUnitCtx))
+	launches, cancel := m.clockTimeout(ctx, closeLaunchGrace)
+	defer cancel()
+	run, err := plan.ExecuteStop(shutdownStopContext(ctx, m), core.StopFunc(func(ctx context.Context, name string) error {
+		return m.stopUnitForShutdown(ctx, launches, name)
+	}))
 	return errors.Join(unitStopErrors(run, err), ctx.Err())
 }
 
-// unitStopErrors names every unit behind a failed stop transaction, whose own
-// error is only that of its first failed root.
+// stopUnitForShutdown stops one unit, but does not wait for a start that the
+// seal cancelled and that is still inside the OS when launches ends: the
+// Windows call that creates a process as another account can block for good
+// while Windows shuts down.
+func (m *Manager) stopUnitForShutdown(ctx, launches context.Context, name string) error {
+	unlock, err := m.ops.lockContext(launches, name)
+	if err == nil {
+		unlock()
+	} else if ctx.Err() == nil && m.abandonLaunchInFlight(name) {
+		return ErrLaunchPending
+	}
+	return m.stopUnitCtx(ctx, name)
+}
+
+// abandonLaunchInFlight reports whether a cancelled start still holds the unit
+// without having a process, and marks it for Close. A start that has one is
+// ending it, which takes at most TimeoutStopSec; after the seal it launches
+// nothing any more.
+func (m *Manager) abandonLaunchInFlight(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.units[name]
+	if rt == nil || rt.proc != nil || (rt.startCancel == nil && !rt.launchAbandoned) {
+		return false
+	}
+	rt.launchAbandoned = true
+	return true
+}
+
+// unitStopErrors names every unit that failed to stop. The error of the stop
+// transaction itself is only that of its first failed root, so it is nil when
+// only dependent units failed.
 func unitStopErrors(run *core.Run, err error) error {
-	if err == nil || run == nil || len(run.Errors) == 0 {
+	if run == nil || len(run.Errors) == 0 {
 		return err
 	}
 	var failed []string
@@ -209,7 +243,8 @@ func (m *Manager) stopTransaction(ctx context.Context, name string) (*protocol.U
 }
 
 func (m *Manager) executeStopOperation(ctx context.Context, name string, plan *core.Transaction) (*protocol.UnitResult, error) {
-	_, err := plan.ExecuteStop(ctx, core.StopFunc(m.stopAcceptedUnitCtx))
+	run, err := plan.ExecuteStop(ctx, core.StopFunc(m.stopAcceptedUnitCtx))
+	err = unitStopErrors(run, err)
 	message := waitFailMessage(err)
 	m.mu.Lock()
 	defer m.mu.Unlock()

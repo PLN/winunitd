@@ -270,6 +270,7 @@ func (m *Manager) releaseLaunch(effect *launchEffect) {
 	defer m.mu.Unlock()
 	rt := effect.owner.record
 	rt.operations--
+	rt.launchAbandoned = false
 	// The unit gate excludes another launch, so this is still ours. Close may
 	// have taken it already.
 	if rt.startCancel != nil {
