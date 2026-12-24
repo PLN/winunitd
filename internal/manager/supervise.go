@@ -45,12 +45,14 @@ func (m *Manager) observeLaunch(name string, planned *plannedStart, recovery boo
 		observation.process = observation.record.proc
 		definition = observation.record.launchDefinition(planned, recovery)
 	}
-	inspect := !m.closed && observation.record != nil && !observation.record.restartBlocked()
+	closed := m.closed
+	inspect := !closed && observation.record != nil && !observation.record.restartBlocked()
 	m.mu.Unlock()
 	if inspect && observation.process != nil {
 		observation.alive = observation.process.Alive()
 	}
-	if inspect && definition != nil && definition.RequiresInteractiveSession {
+	// Also with a cleanup pending: it can end before admission looks at it.
+	if !closed && definition != nil && definition.RequiresInteractiveSession {
 		observation.sessionMissing = !m.hasInteractiveSession()
 	}
 	return observation
