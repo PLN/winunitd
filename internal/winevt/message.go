@@ -21,6 +21,7 @@ const (
 	IDLifecycleRejected uint32 = 1003
 	IDStartLimit        uint32 = 1004
 	IDStopFailed        uint32 = 1005
+	IDConfiguration     uint32 = 1006
 )
 
 // Kind is the event severity passed to ReportEvent. It is independent of the
@@ -50,6 +51,7 @@ func Templates() []Template {
 		{ID: IDLifecycleRejected, Text: "winunitd rejected a lifecycle transition. %1\n"},
 		{ID: IDStartLimit, Text: "winunitd reached the start limit. %1\n"},
 		{ID: IDStopFailed, Text: "winunitd did not stop cleanly. %1\n"},
+		{ID: IDConfiguration, Text: "winunitd found a configuration problem. %1\n"},
 	}
 }
 
@@ -107,6 +109,8 @@ func Format(view journal.DaemonEventView) (id uint32, kind Kind, insert string) 
 		return IDStopFailed, KindError, detail(view.Reason)
 	case journal.DaemonEventLifecycleRejected:
 		return IDLifecycleRejected, KindWarning, detail(joinDetail(view.Unit, view.Reason))
+	case journal.DaemonEventConfigurationWarning:
+		return IDConfiguration, KindWarning, detail(joinDetail(view.Unit, view.Reason))
 	case journal.DaemonEventStartLimit:
 		return IDStartLimit, KindWarning, detail(startLimitDetail(view))
 	default:

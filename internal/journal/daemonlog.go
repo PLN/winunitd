@@ -36,6 +36,9 @@ const (
 	// work, for example below the compatibility floor. The reason is the
 	// short summary; status admissionHold carries the details.
 	DaemonEventAdmissionHeld = "daemon.admission-held"
+	// DaemonEventConfigurationWarning records a unit that could not be loaded
+	// or used as configured, or definitions that contradict each other.
+	DaemonEventConfigurationWarning = "configuration.warning"
 
 	maxDaemonQueueRecords = 32
 	maxDaemonQueueBytes   = 16 << 10
@@ -611,7 +614,7 @@ func encodeDaemonEvent(ev DaemonEvent) ([]byte, DaemonEventView, bool) {
 
 func knownDaemonCode(code string) bool {
 	switch code {
-	case DaemonEventLifecycleRejected, DaemonEventStartLimit, DaemonEventOpen, DaemonEventClose, DaemonEventStartupFailed, DaemonEventStopFailed, DaemonEventAdmissionHeld:
+	case DaemonEventLifecycleRejected, DaemonEventStartLimit, DaemonEventOpen, DaemonEventClose, DaemonEventStartupFailed, DaemonEventStopFailed, DaemonEventAdmissionHeld, DaemonEventConfigurationWarning:
 		return true
 	default:
 		return false
