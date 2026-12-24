@@ -78,11 +78,12 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		logf("user admission policy: %v", admissionErr)
 	}
 	host := manager.NewUserHost(manager.UserHostConfig{
-		Admission: admission,
-		Exe:       exe,
-		Daemon:    job,
-		LingerDir: filepath.Join(baseDir, "linger"),
-		Logf:      logf,
+		Admission:      admission,
+		AdmissionError: admissionErr,
+		Exe:            exe,
+		Daemon:         job,
+		LingerDir:      filepath.Join(baseDir, "linger"),
+		Logf:           logf,
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,

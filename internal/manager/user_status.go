@@ -38,6 +38,9 @@ type userDecisionSnapshot struct {
 	lingerState, lingerError string
 	instances                []protocol.UserManagerStatus
 	recovery                 []protocol.UserRecoveryStatus
+	admissionError           string
+	sessionFailures          []protocol.UserSessionFailure
+	omittedFailures          int
 }
 
 // Copy one bounded decision view without filesystem or process-handle queries.
@@ -56,6 +59,8 @@ func (h *UserHost) decisionSnapshotLocked() userDecisionSnapshot {
 	var result userDecisionSnapshot
 	result.native = len(h.nativeWork)
 	result.lingering = len(h.lingerRecords)
+	result.admissionError = h.admissionError
+	result.sessionFailures, result.omittedFailures = h.sessionFailuresLocked()
 	if h.store != nil {
 		result.lingerState = "pending"
 		if h.lingerKnown {

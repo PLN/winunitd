@@ -483,6 +483,7 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		return decision
 	}
 	decision := launchDecision{when: m.now()}
+	rt.startedSeq = m.daemonLog.Seq()
 	if result.completed {
 		rt.noteEnd(decision.when, endVerb(false), "exit status 0")
 		defer rt.settleEnd(m.now())

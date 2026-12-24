@@ -13,6 +13,8 @@ import (
 	"github.com/PLN/winunitd/internal/protocol"
 )
 
+const maxAdmissionErrorBytes = 1024
+
 // UserAdmission is copied on installation; callers cannot mutate live policy.
 type UserAdmission struct {
 	Mode  string            `json:"mode"`
@@ -78,10 +80,13 @@ func (h *UserHost) scheduleAdmissionRefresh(path string) {
 		p, err := LoadUserAdmission(path)
 		if err != nil {
 			h.cfg.Logf("user admission policy: %v", err)
-			h.mu.Lock()
-			p = h.admission
-			h.mu.Unlock()
 		}
+		h.mu.Lock()
+		h.admissionError = cutText(waitFailMessage(err), maxAdmissionErrorBytes)
+		if err != nil {
+			p = h.admission
+		}
+		h.mu.Unlock()
 		if err := h.SetUserAdmission(p); err != nil {
 			h.cfg.Logf("user admission reconciliation: %v", err)
 		}

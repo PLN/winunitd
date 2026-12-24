@@ -262,7 +262,8 @@ type MachineStatus struct {
 	LogStorageErrors    uint64 `json:"logStorageErrors,omitempty"`
 	LogLastStorageError string `json:"logLastStorageError,omitempty"`
 	// Daemon-log counters count records the durable log dropped or failed to
-	// write. DaemonEvents is the recent accepted tail, capped at 16. Snapshot
+	// write. DaemonEvents are the last events, at most 16, since the start of
+	// the previous manager, without those about a repaired problem. Snapshot
 	// does not include either observation.
 	DaemonLogDroppedRecords uint64        `json:"daemonLogDroppedRecords,omitempty"`
 	DaemonLogDroppedBytes   uint64        `json:"daemonLogDroppedBytes,omitempty"`
@@ -295,7 +296,13 @@ type MachineStatus struct {
 	UserNativeWork int                  `json:"userNativeWork,omitempty"`
 	UserRecovery   []UserRecoveryStatus `json:"userRecovery,omitempty"`
 	UserInstances  []UserManagerStatus  `json:"userInstances,omitempty"`
-	Maintenance    *MaintenanceResult   `json:"maintenance,omitempty"`
+	// UserAdmissionError is why user-admission.json could not be loaded; the
+	// policy before it, or none, is in use. UserSessionFailures are the signed-in
+	// sessions whose user manager could not be started.
+	UserAdmissionError         string               `json:"userAdmissionError,omitempty"`
+	UserSessionFailures        []UserSessionFailure `json:"userSessionFailures,omitempty"`
+	OmittedUserSessionFailures int                  `json:"omittedUserSessionFailures,omitempty"`
+	Maintenance                *MaintenanceResult   `json:"maintenance,omitempty"`
 	// AdmissionHold is why this manager accepts no starts and launches no
 	// user managers, for example a build below the compatibility floor.
 	// Empty means admission is not held for that reason. It clears only when

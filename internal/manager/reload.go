@@ -149,6 +149,7 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		}
 		dropped := m.replaceLocked(loaded, g, links)
 		m.bootGraph, m.skipped, m.unusable, m.idle, m.configError = boot, skipped, unusable, idle, ""
+		m.reloadSeq = m.daemonLog.Seq()
 		issues := m.configIssuesLocked()
 		result.ConfigRevision = m.configRevision
 		m.mu.Unlock()

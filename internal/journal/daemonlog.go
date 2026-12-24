@@ -76,6 +76,9 @@ type DaemonEvent struct {
 // DaemonEventView is one accepted record. Acceptance is not a disk flush;
 // write failures increment DaemonLogStats.Errors.
 type DaemonEventView struct {
+	// Seq numbers the records this log accepted, from 1. It is 0 for a record
+	// that was already in the file, and is not written.
+	Seq                 uint64
 	Timestamp           string
 	Code                string
 	Unit                string
@@ -134,6 +137,7 @@ type DaemonLog struct {
 	errors         uint64
 	lastError      string
 	recent         []DaemonEventView
+	seq            uint64
 	shutdown       bool
 	exitErr        error
 	size           int64
@@ -281,6 +285,8 @@ func (l *DaemonLog) Record(ev DaemonEvent) {
 	}
 	l.queue = append(l.queue, line)
 	l.queued += len(line)
+	l.seq++
+	view.Seq = l.seq
 	l.recent = append(l.recent, view)
 	if len(l.recent) > maxDaemonRecent {
 		l.recent = append([]DaemonEventView(nil), l.recent[len(l.recent)-maxDaemonRecent:]...)
@@ -289,6 +295,16 @@ func (l *DaemonLog) Record(ev DaemonEvent) {
 	case l.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Seq is the number of the last accepted record, 0 before the first one.
+func (l *DaemonLog) Seq() uint64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq
 }
 
 // Stats copies counters and the recent accepted tail.
