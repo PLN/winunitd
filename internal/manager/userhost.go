@@ -476,8 +476,8 @@ func (h *UserHost) EnableLinger(user string) (*protocol.LingerResult, error) {
 }
 
 // DisableLinger removes the linger record. If no session remains, the
-// manager is stopped, and this waits for it. If the user is still logged on, the manager stays
-// until last logoff (P1 behavior).
+// manager is stopped, and this waits for it. If the user is still logged on,
+// the manager stays until last logoff (P1 behavior).
 func (h *UserHost) DisableLinger(user string) (*protocol.LingerResult, error) {
 	if h == nil {
 		return nil, protocol.ErrFailed("user host is not configured")
