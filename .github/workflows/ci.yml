@@ -47,11 +47,6 @@ jobs:
         # tests were still queued.
         run: go test -race -parallel 1 ./... -timeout 15m
 
-      - name: Patched pipe regression
-        env:
-          CGO_ENABLED: 1
-        run: go -C third_party/go-winio test -race -run 'TestConsumedCloseOverridesConnectionResult|TestConnectionErrorWithoutClosePreserved' -count 100 -timeout 60s .
-
       - name: Vulnerability check
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 ./...
 

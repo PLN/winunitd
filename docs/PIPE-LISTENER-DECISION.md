@@ -1,77 +1,42 @@
 # Named-pipe listener dependency decision
 
-Status: accepted: carry a pinned patched copy. September 6, 2026.
+Status: closed. winunitd uses the unmodified `github.com/Microsoft/go-winio
+v0.6.4`. From September 6 to December 24, 2026 it carried a patched copy of
+v0.6.2.
 
-## Reproduced failure
+## The defect
 
-The pinned `github.com/Microsoft/go-winio v0.6.2` listener can consume its
-close-channel request while an outstanding connection completes with another
-error. Its close branch translates only nil and ErrFileClosed into the listener
-closed sentinel. Other errors return to the accept loop without marking the
-listener closed, while Close waits for that loop's done channel indefinitely.
+In v0.6.2 a listener could take a close request while the connection it was
+waiting for ended with another error, such as ERROR_NO_DATA from a client that
+had already left. Only nil and ErrFileClosed were translated into the listener
+closed error. Any other error went back to the accept loop, which carried on,
+while Close waited for that loop forever. The manager's race suite found it: a
+watchdog restart hung while it closed the notification pipe.
 
-The full manager race suite timed out in watchdog recovery. A focused repeat
-reproduced the hang: Close waited for doneCh while listenerRoutine waited in
-its top-level select. This differs from an overlapped OS call remaining pending.
-The manager retained cleanup ownership; the fake clock did not advance through
-its cleanup deadline, so the test cleanup also remained blocked.
+## The patched copy
 
-The [upstream source](https://github.com/microsoft/go-winio/blob/v0.6.2/pipe.go)
-contains this branch. The latest published release checked for this decision is
-[v0.6.2](https://github.com/microsoft/go-winio/releases/tag/v0.6.2); current main
-also retains the branch. No dependency version was changed in this experiment.
+There was no release with a fix, so the repository carried the complete v0.6.2
+module with one change: once the listener has taken a close request, it reports
+that it is closed, whatever became of the connection. The alternative was a
+listener of our own, with considerably more native code to qualify.
 
-## Initial validation
+## The upstream fix
 
-The [carried patch](dependency-patches/go-winio-v0.6.2-listener-close.patch)
-continues to close the pending pipe and drain its connection completion, then
-unconditionally reports listener closure after consuming a close request.
-It changes only that cancellation branch; ordinary connection errors keep
-their existing behavior.
+Upstream merged [PR #388](https://github.com/microsoft/go-winio/pull/388), which
+closed [issue #85](https://github.com/microsoft/go-winio/issues/85), and released
+it in v0.6.3. Compared with our patch, v0.6.4:
 
-A private copy of the exact pinned module, selected through a temporary Go
-modfile, was used for validation. The initial experiment left the normal module cache and repository
-requirements unchanged. The accepted implementation below now selects a local replacement. With the patch:
+- lets a close win from a racing connection in the same way, for every error;
+- closes a channel once instead of sending on it, so the request cannot be lost
+  and several callers can close at the same time;
+- returns `net.ErrClosed` from Accept, the same value as before under its
+  standard name. A closed connection now returns `os.ErrClosed`, and a timeout
+  also matches the deadline errors of the standard library. winunitd does not
+  depend on the earlier values.
 
-- 100 race-enabled watchdog/restart repetitions pass.
-- The full repository race suite and go vet pass.
-
-Separate validation against the original dependency passed twenty repetitions of
-four watch ownership regressions and twenty native path-change exercises. The
-listener-close hang remains a separate blocker in that original dependency.
-
-These results support the candidate but do not qualify SYSTEM/session behavior
-or an installer. The full-suite result uses the patched dependency; it must not
-be presented as a passing run against the unmodified pinned module.
-
-## Options
-
-1. **Carry a pinned patched copy (recommended).** Retain the upstream module
-   identity and license notices, record the base version and exact patch, build
-   through a repository-relative replacement, and make patch review/removal part
-   of dependency updates. Add a deterministic close-race regression alongside
-   the native stress test. This keeps the established transport, security, and
-   connection implementation and creates an explicit maintenance obligation.
-2. **Implement our own listener.** Preserve the current pipe security and
-   protocol contract, implement native accept/cancellation/handle ownership,
-   and qualify these paths on the supported Windows baselines. This avoids
-   carrying a dependency patch but introduces substantially more native code
-   and a larger qualification obligation. Other go-winio use would still need
-   a separate audit.
-
-At the time of the initial experiment, no upstream message had been sent. Both options remain MIT-compatible with winunitd's licensing policy; the maintainer
-accepted the patched dependency's maintenance responsibility.
-
-## Accepted implementation and upstream tracking
-
-The repository uses `third_party/go-winio` through a relative Go module
-replacement. The upstream v0.6.2 module and MIT notices are retained. A small
-helper extraction lets the regression force close consumption before delivering
-each connection outcome, without global hooks. Restoring the original branch
-makes this regression fail on ERROR_NO_DATA; the patch passes 100 race repetitions.
-
-The same production fix is already proposed in upstream
-[PR #369](https://github.com/microsoft/go-winio/pull/369), addressing
-[issue #85](https://github.com/microsoft/go-winio/issues/85). We posted
-[independent downstream validation](https://github.com/microsoft/go-winio/pull/369#issuecomment-5558649511)
-there rather than creating a duplicate. Upstream acceptance is not assumed.
+`TestListenerCloseDuringConnect` in `internal/protocol` keeps the case covered
+through the public API: it closes listeners while a client connects and leaves.
+It hangs on the unmodified v0.6.2. The race has to be hit there, so the test
+takes many rounds. The former test inside the module could force the order, and
+could also check that an ordinary connection error does not close the listener;
+that needs access to the internals of go-winio.

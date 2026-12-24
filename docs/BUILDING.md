@@ -116,16 +116,11 @@ Commit `40858a8` fixes compiler inputs to LF through `.gitattributes`. All lanes
 
 Runtime defect reproductions and identity-specific test requirements remain documented in [R0-BASELINE.md](R0-BASELINE.md). The compiler/dependency update does not close those runtime defects or replace installer/session qualification.
 
-## Locally patched pipe dependency
+## Third-party notices
 
-See [third-party maintenance](../third_party/README.md). Build manifest schema 2
-adds `third_party_sha256`: SHA256 of the dependency's sorted relative slash paths,
-a NUL separator, each file's lowercase SHA256, and a newline per file. It covers
-all replacement bytes because go.sum cannot authenticate a local replacement.
-The artifacts include the upstream MIT notice for redistribution.
-
-Run the nested-module regressions explicitly on Windows:
-
-```powershell
-go -C third_party/go-winio test -race -run 'TestConsumedCloseOverridesConnectionResult|TestConnectionErrorWithoutClosePreserved' -count 100 -timeout 60s .
-```
+`THIRD-PARTY-NOTICES.txt` carries the licence of `go-winio` for redistribution.
+`tools/build` reads it from the module it has just compiled in, under the name
+and version of that module. `go.sum` authenticates the module and the build
+manifest records its hash. Manifests up to 0.6.3 also had `third_party_sha256`,
+the hash of the patched copy that was in this repository until then; see the
+[pipe-listener decision](PIPE-LISTENER-DECISION.md).

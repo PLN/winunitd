@@ -189,6 +189,9 @@ upstream merge/release notification; replacement requires equivalent close-race
 coverage and dependency/source-hash review. A clean vulnerability scan alone does
 not audit a local module replacement.
 
+December 24, 2026: done. go-winio v0.6.4 has the fix, and the local copy is gone;
+see the [pipe-listener decision](PIPE-LISTENER-DECISION.md).
+
 October 12, 2026: hosted CI runs on every pull request and push to `main`.
 Standard hosted runners are free for this public repository, so the earlier
 dispatch-only cost limit no longer applies. Merge code only after the workflow

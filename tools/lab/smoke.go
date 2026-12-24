@@ -24,13 +24,12 @@ var smokeBefore string
 var smokeAfter string
 
 type smokeManifest struct {
-	Schema         int    `json:"schema"`
-	Commit         string `json:"commit"`
-	Dirty          bool   `json:"dirty"`
-	GOOS           string `json:"goos"`
-	GOARCH         string `json:"goarch"`
-	ThirdPartyHash string `json:"third_party_sha256"`
-	Artifacts      []struct {
+	Schema    int    `json:"schema"`
+	Commit    string `json:"commit"`
+	Dirty     bool   `json:"dirty"`
+	GOOS      string `json:"goos"`
+	GOARCH    string `json:"goarch"`
+	Artifacts []struct {
 		Name   string `json:"name"`
 		SHA256 string `json:"sha256"`
 		Size   int    `json:"size"`
@@ -48,9 +47,6 @@ func smokeArchive(dir, commit string) ([]byte, error) {
 	var m smokeManifest
 	if json.Unmarshal(raw, &m) != nil || (m.Schema != 1 && m.Schema != 2) || m.Commit != commit || m.Dirty || m.GOOS != "windows" || m.GOARCH != "amd64" {
 		return nil, fmt.Errorf("artifact identity does not match clean admitted Windows build")
-	}
-	if m.Schema == 2 && !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(m.ThirdPartyHash) {
-		return nil, fmt.Errorf("missing dependency source identity")
 	}
 	var out bytes.Buffer
 	w := zip.NewWriter(&out)

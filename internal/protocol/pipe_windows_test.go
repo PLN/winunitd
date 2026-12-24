@@ -4,10 +4,12 @@ package protocol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -113,6 +115,84 @@ func TestListenPipeSDDLFirstInstanceFailsIfNameTaken(t *testing.T) {
 	}
 }
 
+// Closing a listener must end it, also when a client connects and leaves at the
+// same moment. Up to go-winio 0.6.2 the error of that connection could hide the
+// close; Close and Accept then waited forever. The moment is hard to hit, so
+// this takes many rounds on several listeners.
+func TestListenerCloseDuringConnect(t *testing.T) {
+	sid, err := CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sddl, err := UserPipeSDDL(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	for w := range 8 {
+		workers.Go(func() {
+			for i := range 1500 {
+				name := fmt.Sprintf(`\\.\pipe\winunitd-close-%d-%d-%d`, os.Getpid(), w, i)
+				if err := closeDuringConnect(name, sddl, time.Duration(i%50)*4*time.Microsecond); err != nil {
+					t.Errorf("round %d: %v", i, err)
+					return
+				}
+			}
+		})
+	}
+	workers.Wait()
+}
+
+func closeDuringConnect(name, sddl string, delay time.Duration) error {
+	lis, err := ListenPipeSDDL(name, sddl)
+	if err != nil {
+		return err
+	}
+	accepted := make(chan error, 1)
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				accepted <- err
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	dialed := make(chan struct{})
+	go func() {
+		defer close(dialed)
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		if c, err := DialPipe(ctx, name); err == nil {
+			_ = c.Close()
+		}
+	}()
+	// A sleep is too coarse to move the close across the connection.
+	for start := time.Now(); time.Since(start) < delay; {
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- lis.Close() }()
+	timeout := time.After(5 * time.Second)
+	select {
+	case err := <-closed:
+		if err != nil {
+			return fmt.Errorf("close: %w", err)
+		}
+	case <-timeout:
+		return errors.New("Close did not return")
+	}
+	select {
+	case err := <-accepted:
+		if !errors.Is(err, net.ErrClosed) {
+			return fmt.Errorf("accept after close = %v, want %v", err, net.ErrClosed)
+		}
+	case <-timeout:
+		return errors.New("Accept did not return")
+	}
+	<-dialed
+	return nil
+}
 func TestControlDaemonIdentityRejectsRestrictedToken(t *testing.T) {
 	requireNonSystemTokenFixture(t)
 	var tok windows.Token

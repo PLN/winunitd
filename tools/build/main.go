@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,18 +27,17 @@ type artifact struct {
 }
 
 type manifest struct {
-	Version        string     `json:"version"`
-	Schema         int        `json:"schema"`
-	Commit         string     `json:"commit"`
-	Dirty          bool       `json:"dirty"`
-	Go             string     `json:"go"`
-	GOOS           string     `json:"goos"`
-	GOARCH         string     `json:"goarch"`
-	CGO            bool       `json:"cgo"`
-	GoModHash      string     `json:"go_mod_sha256"`
-	GoSumHash      string     `json:"go_sum_sha256"`
-	ThirdPartyHash string     `json:"third_party_sha256"`
-	Artifacts      []artifact `json:"artifacts"`
+	Version   string     `json:"version"`
+	Schema    int        `json:"schema"`
+	Commit    string     `json:"commit"`
+	Dirty     bool       `json:"dirty"`
+	Go        string     `json:"go"`
+	GOOS      string     `json:"goos"`
+	GOARCH    string     `json:"goarch"`
+	CGO       bool       `json:"cgo"`
+	GoModHash string     `json:"go_mod_sha256"`
+	GoSumHash string     `json:"go_sum_sha256"`
+	Artifacts []artifact `json:"artifacts"`
 }
 
 func main() {
@@ -97,11 +95,7 @@ func run() error {
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	thirdPartyHash, err := hashTree("third_party/go-winio")
-	if err != nil {
-		return err
-	}
-	m := manifest{Schema: 2, Version: *releaseVersion, ThirdPartyHash: thirdPartyHash, Commit: commit, Dirty: status != "", Go: want,
+	m := manifest{Schema: 2, Version: *releaseVersion, Commit: commit, Dirty: status != "", Go: want,
 		GOOS: *goos, GOARCH: *arch, GoModHash: modHash, GoSumHash: sumHash}
 	names := []string{"winunitd", "winctl", "winunit-notify"}
 	args := []string{"build", "-trimpath", "-buildvcs=true", "-ldflags", "-X github.com/PLN/winunitd/internal/version.Version=" + *releaseVersion, "-o", *out}
@@ -135,11 +129,10 @@ func run() error {
 		m.Artifacts = append(m.Artifacts, artifact{Name: file, SHA256: digest(data), Size: len(data)})
 	}
 
-	notice, err := os.ReadFile("third_party/go-winio/LICENSE")
+	notice, err := moduleNotice(goexe, "github.com/Microsoft/go-winio")
 	if err != nil {
 		return err
 	}
-	notice = append([]byte("github.com/Microsoft/go-winio v0.6.2 (locally patched)\n\n"), notice...)
 	if err := os.WriteFile(filepath.Join(*out, "THIRD-PARTY-NOTICES.txt"), notice, 0o644); err != nil {
 		return err
 	}
@@ -153,6 +146,26 @@ func run() error {
 	}
 	fmt.Printf("Built %d artifacts for %s/%s with %s (dirty=%t)\n", len(m.Artifacts), m.GOOS, m.GOARCH, m.Go, m.Dirty)
 	return nil
+}
+
+// moduleNotice returns the licence of a module the build has just used, headed
+// by the module's name and version.
+func moduleNotice(goexe, module string) ([]byte, error) {
+	cmd := exec.Command(goexe, "list", "-m", "-json", module)
+	cmd.Env = buildEnv(os.Environ(), runtime.GOOS, runtime.GOARCH)
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list -m %s: %w", module, err)
+	}
+	var m struct{ Version, Dir string }
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	licence, err := os.ReadFile(filepath.Join(m.Dir, "LICENSE"))
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(module+" "+m.Version+"\n\n"), licence...), nil
 }
 
 // checkEmbeddedRevision requires the VCS revision that the Go toolchain
@@ -228,34 +241,4 @@ func buildEnv(env []string, goos, arch string) []string {
 		result = append(result, e)
 	}
 	return append(result, "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOFLAGS=", "GOEXPERIMENT=", "GOAMD64=v1", "GOARM64=v8.0", "GOWORK=off")
-}
-
-// WalkDir sorts names; slash paths and content hashes make this host-independent.
-func hashTree(root string) (string, error) {
-	h := sha256.New()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("non-regular dependency file")
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		sum, err := hashFile(path)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(h, "%s\x00%s\n", filepath.ToSlash(rel), sum)
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
