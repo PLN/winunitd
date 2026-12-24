@@ -607,8 +607,8 @@ func TestQuerySkipsArchivesAndIDsBeforeCursor(t *testing.T) {
 	if err != nil || len(all) != nOld+2 {
 		t.Fatalf("all = %d, want %d (%v)", len(all), nOld+2, err)
 	}
-	// Cursor on the first current-file line: archive last precedes
-	// cursorTS, so the rotated file must not be opened or hashed.
+	// Cursor on the first current-file line: every archived line is older, so
+	// none of them may be hashed.
 	cur := formatCursor(entryID(all[nOld]), 1)
 
 	var ids atomic.Int32

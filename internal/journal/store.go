@@ -752,15 +752,9 @@ func (s *Store) queryPage(ctx context.Context, unit string, since time.Time, cur
 	return s.scan(ctx, unit, logs, since, cursor, maxBytes)
 }
 
-// journalLog is one open generation of a unit's journal.
-type journalLog struct {
-	file    *os.File
-	archive bool
-}
-
-func closeLogs(logs []journalLog) {
+func closeLogs(logs []*os.File) {
 	for _, log := range logs {
-		_ = log.file.Close()
+		_ = log.Close()
 	}
 }
 
@@ -768,7 +762,7 @@ func closeLogs(logs []journalLog) {
 // file record is held meanwhile, also when there is no writer yet, so that a
 // rotation between two opens cannot hide a generation. The caller closes what
 // is returned, also with an error.
-func (s *Store) openLogs(ctx context.Context, unit string) ([]journalLog, error) {
+func (s *Store) openLogs(ctx context.Context, unit string) ([]*os.File, error) {
 	for {
 		u, err := s.file(unit)
 		if err != nil {
@@ -806,9 +800,8 @@ func (u *unitFile) releaseReadLocked() {
 	}
 }
 
-func (s *Store) openGenerations(unit string) ([]journalLog, error) {
-	base := s.path(unit)
-	var logs []journalLog
+func (s *Store) openGenerations(unit string) ([]*os.File, error) {
+	var logs []*os.File
 	for _, path := range s.logPaths(unit) {
 		f, err := openJournalRead(path)
 		if os.IsNotExist(err) {
@@ -817,44 +810,51 @@ func (s *Store) openGenerations(unit string) ([]journalLog, error) {
 		if err != nil {
 			return logs, err
 		}
-		logs = append(logs, journalLog{file: f, archive: path != base})
+		logs = append(logs, f)
 	}
 	return logs, nil
 }
 
 // scan reads the page after cursor, or from since on without one.
-func (s *Store) scan(ctx context.Context, unit string, logs []journalLog, since time.Time, cursor string, maxBytes int) ([]Entry, string, bool, error) {
+//
+// The lines of a journal are only nearly in order of time: stdout, stderr and
+// daemon lines overtake each other. The cursor names its line by an ID, which
+// starts with the time, and by how many equal lines precede it. So the lines
+// before the start need to be counted as well, which is slow in a long journal.
+// The first look therefore counts only those of the cursor's own time. It
+// notices when that could give a wrong count, and then more are counted.
+func (s *Store) scan(ctx context.Context, unit string, logs []*os.File, since time.Time, cursor string, maxBytes int) ([]Entry, string, bool, error) {
 	if cursor == "" {
 		page, err := s.scanFrom(ctx, unit, logs, logStart{found: true, since: since}, maxBytes)
 		return page.entries, page.next, page.more, err
 	}
 	id, n := parseCursor(cursor)
-	from := logStart{id: id, n: n, at: cursorTime(id), quick: true}
-	// To save work the first look skips what is older than the cursor's line,
-	// and whole archives that end before it. That is a guess: stdout, stderr and
-	// daemon lines are written a little out of order. When it does not hold,
-	// read everything before the cursor's line counts as gone.
-	var near []journalLog
-	for _, log := range logs {
-		if log.archive && endsBefore(log.file, from.at) {
-			continue
+	from := logStart{id: id, n: n, at: cursorTime(id)}
+	near := from.at.Add(-logDisorder)
+	var page logPage
+	var err error
+	for _, from.lost = range []bool{false, true} {
+		for _, from.count = range []time.Time{endOfTime, near, {}} {
+			page, err = s.scanFrom(ctx, unit, logs, from, maxBytes)
+			if err != nil || !page.recount {
+				break
+			}
 		}
-		near = append(near, log)
-	}
-	page, err := s.scanFrom(ctx, unit, near, from, maxBytes)
-	if err == nil && !page.found {
-		from.quick = false
-		page, err = s.scanFrom(ctx, unit, logs, from, maxBytes)
-	}
-	if err == nil && !page.found {
-		from.lost = true
-		page, err = s.scanFrom(ctx, unit, logs, from, maxBytes)
+		if err != nil || page.found {
+			break
+		}
 	}
 	if page.next == "" {
 		page.next = cursor
 	}
 	return page.entries, page.next, page.more, err
 }
+
+// logDisorder is more than lines of one unit are ever written out of order.
+const logDisorder = time.Minute
+
+// endOfTime is later than any time a record can hold.
+var endOfTime = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // logStart is where a page begins.
 type logStart struct {
@@ -863,8 +863,16 @@ type logStart struct {
 	id    string    // else after the nth line with this ID
 	n     int
 	at    time.Time // the time in that ID
-	quick bool      // skip older lines uncounted; not found if one follows the start
-	lost  bool      // that line is gone: at the first line not older than it
+	lost  bool      // that line is gone: at the first line that may have followed it
+	count time.Time // before the start, count lines from this time on, and those of at
+}
+
+func (from *logStart) resumesAt(t time.Time) bool {
+	return from.lost && !t.Before(from.at.Add(-logDisorder))
+}
+
+func (from *logStart) counts(t time.Time) bool {
+	return !t.Before(from.count) || t.Equal(from.at)
 }
 
 type logPage struct {
@@ -872,17 +880,24 @@ type logPage struct {
 	next    string // cursor of the last entry; empty without entries
 	more    bool
 	found   bool // the start was found
+	recount bool // nothing was read: from.count has to be earlier
 }
 
-func (s *Store) scanFrom(ctx context.Context, unit string, logs []journalLog, from logStart, maxBytes int) (logPage, error) {
+func (s *Store) scanFrom(ctx context.Context, unit string, logs []*os.File, from logStart, maxBytes int) (logPage, error) {
 	page := logPage{entries: []Entry{}, found: from.found}
 	used := 0
 	seen := map[string]int{}
+	var skipped time.Time // the newest line that was not counted
+	skip := func(t time.Time) {
+		if t.After(skipped) {
+			skipped = t
+		}
+	}
 	for _, log := range logs {
-		if _, err := log.file.Seek(0, io.SeekStart); err != nil {
+		if _, err := log.Seek(0, io.SeekStart); err != nil {
 			return page, err
 		}
-		sc := bufio.NewScanner(log.file)
+		sc := bufio.NewScanner(log)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			if err := ctx.Err(); err != nil {
@@ -891,6 +906,12 @@ func (s *Store) scanFrom(ctx context.Context, unit string, logs []journalLog, fr
 			line := sc.Bytes()
 			if len(line) == 0 {
 				continue
+			}
+			if !page.found {
+				if t, ok := recordTime(line); ok && !from.resumesAt(t) && !from.counts(t) {
+					skip(t)
+					continue
+				}
 			}
 			e, ok := decodeRecord(line)
 			if !ok {
@@ -905,15 +926,16 @@ func (s *Store) scanFrom(ctx context.Context, unit string, logs []journalLog, fr
 			if !from.since.IsZero() && e.Timestamp.Before(from.since) {
 				continue
 			}
-			older := !e.Timestamp.IsZero() && e.Timestamp.Before(from.at)
-			if older && from.quick {
-				if page.found {
-					// An equal line may have been skipped, and the cursor counts those.
-					return logPage{}, nil
+			page.found = page.found || from.resumesAt(e.Timestamp)
+			if !from.counts(e.Timestamp) {
+				if !page.found {
+					skip(e.Timestamp)
+					continue
 				}
-				continue
+				if !e.Timestamp.After(skipped) {
+					return logPage{recount: true}, nil // an equal line may have been skipped
+				}
 			}
-			page.found = page.found || from.lost && !older
 			id := s.idFor(e)
 			seen[id]++
 			if !page.found {
@@ -992,6 +1014,21 @@ func decodeRecord(line []byte) (Entry, bool) {
 	return e, true
 }
 
+// recordTime reads the time from the start of a record, which is the same in
+// every version, without decoding the rest. It reports false for other lines.
+func recordTime(line []byte) (t time.Time, ok bool) {
+	rest, ok := bytes.CutPrefix(line, []byte(`{"v":`))
+	if !ok {
+		return t, false
+	}
+	rest, ok = bytes.CutPrefix(bytes.TrimLeft(rest, "0123456789"), []byte(`,"timestamp":"`))
+	if !ok {
+		return t, false
+	}
+	stamp, _, ok := bytes.Cut(rest, []byte(`"`))
+	return t, ok && t.UnmarshalText(stamp) == nil
+}
+
 func entryID(e Entry) string {
 	h := fnv.New64a()
 	_, _ = fmt.Fprintf(h, "%d\x00%s\x00%s\x00%s", e.PID, e.Stream, e.Message, e.InvocationID)
@@ -1036,60 +1073,6 @@ func cursorTime(id string) time.Time {
 		return t
 	}
 	return time.Time{}
-}
-
-// lastTimestamp returns the timestamp of the last JSON line in f.
-// An empty file or undecodable tail yields the zero time (caller must not
-// skip). Max line size matches the scanner (1 MiB).
-func lastTimestamp(f *os.File) time.Time {
-	st, err := f.Stat()
-	if err != nil || st.Size() == 0 {
-		return time.Time{}
-	}
-	const tail = 1024 * 1024
-	size := st.Size()
-	off := int64(0)
-	n := size
-	if size > tail {
-		off = size - tail
-		n = tail
-	}
-	buf := make([]byte, n)
-	nr, _ := f.ReadAt(buf, off)
-	if nr <= 0 {
-		return time.Time{}
-	}
-	buf = buf[:nr]
-	if off > 0 && bytes.IndexByte(buf, '\n') < 0 {
-		return time.Time{}
-	}
-	line := lastNonEmptyLine(buf)
-	if len(line) == 0 {
-		return time.Time{}
-	}
-	e, ok := decodeRecord(line)
-	if !ok {
-		return time.Time{}
-	}
-	return e.Timestamp
-}
-
-func endsBefore(f *os.File, t time.Time) bool {
-	last := lastTimestamp(f)
-	return !last.IsZero() && last.Before(t)
-}
-
-func lastNonEmptyLine(buf []byte) []byte {
-	for len(buf) > 0 && (buf[len(buf)-1] == '\n' || buf[len(buf)-1] == '\r') {
-		buf = buf[:len(buf)-1]
-	}
-	if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
-		buf = buf[i+1:]
-	}
-	if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-		buf = buf[:len(buf)-1]
-	}
-	return buf
 }
 
 func (s *Store) path(unit string) string {

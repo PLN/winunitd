@@ -1,8 +1,11 @@
 package journal
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -84,76 +87,104 @@ func TestReadDuringRotation(t *testing.T) {
 	}
 }
 
-// Streams are written a few microseconds out of order. When the first page ends
-// at such a line in an archive, the next page must go on after it.
-func TestCursorInArchiveWrittenOutOfOrder(t *testing.T) {
-	s := testStore(t)
-	const budget = 1<<20 - 4096
-	body := strings.Repeat("x", 63*1024)
-	for i := range 16 {
-		stamp, stream := readTime.Add(time.Duration(i+2)*time.Microsecond), "stdout"
-		if i == 15 {
-			stamp, stream = readTime.Add(time.Microsecond), "daemon"
+// writeJournal writes one generation. A message ends in its time in
+// microseconds from readTime, so equal messages are equal lines.
+func writeJournal(t *testing.T, s *Store, suffix string, lines ...string) {
+	t.Helper()
+	var b bytes.Buffer
+	for _, line := range lines {
+		_, at, _ := strings.Cut(line, "@")
+		us, err := strconv.Atoi(at)
+		if err != nil {
+			t.Fatal(err)
 		}
-		appendAt(t, s, stamp, stream, body)
+		b.Write(journalJSONLine(readTime.Add(time.Duration(us)*time.Microsecond), readUnit, line))
 	}
-	s.maxSize = 1
-	appendAt(t, s, readTime.Add(time.Second), "stdout", "last"+body)
-	first, cursor, more, err := s.QueryPage(readUnit, time.Time{}, "", budget)
-	if err != nil || len(first) != 16 || !more {
-		t.Fatalf("first page: %d entries, more=%v, %v", len(first), more, err)
-	}
-	second, next, more, err := s.QueryPage(readUnit, time.Time{}, cursor, budget)
-	if err != nil || len(second) != 1 || !strings.HasPrefix(second[0].Message, "last") || more || next == cursor {
-		t.Fatalf("second page: %d entries, more=%v, moved=%v, %v", len(second), more, next != cursor, err)
+	if err := os.WriteFile(s.path(readUnit)+suffix, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// An archive can end before the cursor's time and still hold the cursor's line.
-func TestCursorInSkippedArchive(t *testing.T) {
+// Lines of several streams are written out of order, also across a rotation,
+// some are equal, and the clock can be set back. Every line is the last one of a
+// page here, and each page has to go on where the previous one ended.
+func TestPagingReturnsEveryLineOnce(t *testing.T) {
 	s := testStore(t)
-	appendAt(t, s, readTime.Add(2*time.Microsecond), "stdout", "cursor")
-	appendAt(t, s, readTime.Add(time.Microsecond), "stderr", "late")
-	s.maxSize = 1
-	appendAt(t, s, readTime.Add(time.Second), "stdout", "new")
-	all, err := s.Read(readUnit)
-	if err != nil || len(all) != 3 {
-		t.Fatal(messages(all), err)
+	const hourAgo = "clock@-3600000000"
+	writeJournal(t, s, ".2", hourAgo)
+	writeJournal(t, s, ".1", "A@2", "E@1")
+	writeJournal(t, s, "", "B@2", "A@2", "C@3", "D@1", hourAgo, "F@4")
+	want := []string{hourAgo, "A@2", "E@1", "B@2", "A@2", "C@3", "D@1", hourAgo, "F@4"}
+	var got []string
+	cursor := ""
+	for more := true; more && len(got) <= len(want); {
+		var page []Entry
+		var err error
+		page, cursor, more, err = s.QueryPage(readUnit, time.Time{}, cursor, 250)
+		if err != nil || len(page) != 1 {
+			t.Fatalf("after %q: %q, %v", got, messages(page), err)
+		}
+		got = append(got, messages(page)...)
 	}
-	got, _, err := s.Query(readUnit, time.Time{}, formatCursor(entryID(all[0]), 1))
-	if err != nil || !slices.Equal(messages(got), []string{"late", "new"}) {
-		t.Fatalf("after the cursor: %q, %v", messages(got), err)
+	if !slices.Equal(got, want) {
+		t.Errorf("paged %q\nwant  %q", got, want)
 	}
 }
 
-// Another line can get between two equal ones of the same instant. The cursor
-// counts equal lines, so a follower must not get the last two on every poll.
-func TestCursorAfterEqualLinesOutOfOrder(t *testing.T) {
+// The next poll of a follower comes after a rotation, and the new lines hold an
+// older one and one equal to the line of the cursor.
+func TestFollowAcrossRotationWithEqualLines(t *testing.T) {
 	s := testStore(t)
-	appendAt(t, s, readTime, "stdout", "same")
-	appendAt(t, s, readTime.Add(time.Microsecond), "daemon", "between")
+	appendAt(t, s, readTime, "stdout", "ready")
 	_, cursor, err := s.Query(readUnit, time.Time{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendAt(t, s, readTime, "stdout", "same")
+	appendAt(t, s, readTime.Add(-time.Microsecond), "stderr", "late")
+	s.maxSize = 1
+	appendAt(t, s, readTime, "stdout", "ready")
+	appendAt(t, s, readTime.Add(time.Microsecond), "stdout", "last")
 	got, cursor, err := s.Query(readUnit, time.Time{}, cursor)
-	if err != nil || !slices.Equal(messages(got), []string{"same"}) {
-		t.Fatalf("after the line between: %q, %v", messages(got), err)
+	if err != nil || !slices.Equal(messages(got), []string{"late", "ready", "last"}) {
+		t.Fatalf("after the first ready: %q, %v", messages(got), err)
 	}
 	if got, _, err = s.Query(readUnit, time.Time{}, cursor); err != nil || len(got) != 0 {
 		t.Fatalf("the next poll repeats %q, %v", messages(got), err)
 	}
 }
 
-// Retention can remove a whole journal between two polls of a follower.
-func TestCursorWhoseLineIsGone(t *testing.T) {
+// The last line of a later archive can be older than the cursor.
+func TestCursorBeforeArchiveThatEndsWithAnOlderLine(t *testing.T) {
 	s := testStore(t)
-	appendAt(t, s, readTime.Add(time.Second), "stdout", "one")
-	appendAt(t, s, readTime.Add(2*time.Second), "stdout", "two")
-	gone := formatCursor(entryID(Entry{Timestamp: readTime, Stream: "stdout", Message: "gone"}), 1)
-	got, next, err := s.Query(readUnit, time.Time{}, gone)
-	if err != nil || !slices.Equal(messages(got), []string{"one", "two"}) || next == gone {
+	writeJournal(t, s, ".2", "old@1", "cursor@2")
+	writeJournal(t, s, ".1", "new@1000", "late@1")
+	writeJournal(t, s, "", "last@2000")
+	all, err := s.Read(readUnit)
+	if err != nil || len(all) != 5 {
+		t.Fatal(messages(all), err)
+	}
+	got, _, err := s.Query(readUnit, time.Time{}, formatCursor(entryID(all[1]), 1))
+	if err != nil || !slices.Equal(messages(got), []string{"new@1000", "late@1", "last@2000"}) {
+		t.Fatalf("after the cursor: %q, %v", messages(got), err)
+	}
+}
+
+// Rotation can remove the cursor's line between two polls. All that is left was
+// written after it, also a line with a slightly older time.
+func TestCursorWhoseLineWasRotatedAway(t *testing.T) {
+	s := testStore(t)
+	s.maxSize = 1
+	appendAt(t, s, readTime, "stdout", "gone")
+	_, cursor, err := s.Query(readUnit, time.Time{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"late", "two", "three", "four"}
+	for i, msg := range want {
+		appendAt(t, s, readTime.Add(time.Duration(i*2-1)*time.Microsecond), "stdout", msg)
+	}
+	got, next, err := s.Query(readUnit, time.Time{}, cursor)
+	if err != nil || !slices.Equal(messages(got), want) || next == cursor {
 		t.Fatalf("after a lost cursor: %q, %v", messages(got), err)
 	}
 }
