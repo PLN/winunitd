@@ -478,6 +478,8 @@ use, an account that cannot be resolved or logged on, a notification pipe or
 output stream that is not available, readiness that does not arrive in time and
 a oneshot that exits with an error. `winctl start` still returns the error of
 its own attempt; the unit then shows `activating/auto-restart` with that reason.
+If nothing could be launched, the pause is at least 100 ms, also with
+`RestartSec=0`.
 
 Each attempt counts against `StartLimitBurst`. With `StartLimitBurst=0` a unit
 whose program path is wrong tries again every `RestartSec` without end. Stop the
@@ -485,7 +487,8 @@ unit, or correct the file, reload and start it.
 
 A new process starts only once the output of the previous one is in the journal.
 An attempt waits for that no longer than `TimeoutStopSec`, then fails with
-`journal finalization did not complete`, and the next one waits again.
+`journal finalization did not complete`, and the next one waits again. A start
+that waits for the output of a process you just stopped is not retried.
 
 Not retried are a start that a stop, removal or shutdown overtakes, a setting
 that Windows refuses (reason `configuration`), a unit whose previous process
