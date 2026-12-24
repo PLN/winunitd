@@ -105,8 +105,7 @@ func TestStartReturningBeforeCloseIsNotLeftBehind(t *testing.T) {
 	<-l.entered
 	done := make(chan error, 1)
 	go func() { done <- ShutdownAll(context.Background(), m, nil) }()
-	waitCond(t, func() bool { return clock.WaitingAt(closeLaunchGrace) })
-	clock.Advance(closeLaunchGrace)
+	passLaunchGrace(t, m, clock)
 	<-slow.stopping // ordered after the stuck unit, which was passed over
 	close(l.release)
 	waitOperationErrorCompleted(t, m, waitErr(t, started))
@@ -115,6 +114,21 @@ func TestStartReturningBeforeCloseIsNotLeftBehind(t *testing.T) {
 	if errors.Is(err, ErrLaunchPending) || err == nil || !strings.Contains(err.Error(), "stuck.service: launch did not return") {
 		t.Fatalf("shutdown result: %v", err)
 	}
+}
+
+// passLaunchGrace moves the clock past the time that a shutdown gives stuck
+// starts. The target of the shutdown has a limit on the same clock, so it has to
+// have stopped before.
+func passLaunchGrace(t *testing.T, m *Manager, clock *timers.Fake) {
+	t.Helper()
+	waitCond(t, func() bool { return clock.WaitingAt(closeLaunchGrace) })
+	waitCond(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		target := m.units[ShutdownTarget]
+		return target.gen != 0 && target.operations == 0
+	})
+	clock.Advance(closeLaunchGrace)
 }
 
 // lateSCM starts the service, but returns only once released.
@@ -149,8 +163,7 @@ func TestShutdownStopsServiceWhoseStartIsLate(t *testing.T) {
 	<-scm.entered
 	done := make(chan error, 1)
 	go func() { done <- ShutdownAll(context.Background(), m, nil) }()
-	waitCond(t, func() bool { return clock.WaitingAt(closeLaunchGrace) })
-	clock.Advance(closeLaunchGrace)
+	passLaunchGrace(t, m, clock)
 	select {
 	case err := <-done:
 		t.Fatalf("shutdown gave up on the service: %v", err)
@@ -279,7 +292,7 @@ func TestStopAndRestartNameDependentsThatFailedToStop(t *testing.T) {
 			if alpha < 0 || beta < alpha {
 				t.Fatalf("error does not name both units in order: %v", err)
 			}
-			assertState(t, m, "peer.service", want)
+			waitState(t, m, "peer.service", want) // the bound stops can end before its own exit is handled
 		})
 	}
 }
