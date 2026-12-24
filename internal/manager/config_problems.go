@@ -243,6 +243,21 @@ func (m *Manager) recordConfigIssues(issues []protocol.ConfigIssue, skipped map[
 	}
 }
 
+// warnStopConflict records that a stop plan ignored contradicting waits. The
+// plan still stops every unit. Recording does not block, so m.mu may be held.
+func (m *Manager) warnStopConflict(plan *core.Transaction) {
+	c := plan.StopConflict()
+	if c == nil {
+		return
+	}
+	kind := "Requires/BindsTo/PartOf"
+	if c.Ordering {
+		kind = "After/Before"
+	}
+	text := fmt.Sprintf("stop order conflict with %s (%s), waits ignored in this stop: %d", c.Other, kind, c.Dropped)
+	m.recordConfigWarning(c.Unit, text, "stop order conflict")
+}
+
 func (m *Manager) recordConfigWarning(name, reason, fallback string) {
 	name = cutText(name, journal.MaxDaemonReasonBytes/2)
 	m.RecordDaemonEvent(journal.DaemonEvent{

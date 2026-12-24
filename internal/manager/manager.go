@@ -828,6 +828,7 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 	}
 	m.activeStarts++
 	if stopPlan != nil {
+		m.warnStopConflict(stopPlan)
 		m.disarmStopScopeLocked(stopPlan)
 	}
 	definitions := make(map[string]*plannedStart)
