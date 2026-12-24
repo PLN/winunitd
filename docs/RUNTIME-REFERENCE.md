@@ -434,7 +434,7 @@ Each user manager watches WTS for its SID and starts builtin `graphical-session.
 
 Administrators can `winctl enable-linger <user>` on the system pipe (not `--user`). Linger state is a tiny record at `<base-dir>\linger\<SID>` (not an NTFS symlink). At boot, lingering user managers start with no session. Last logoff does not stop a lingering manager; `disable-linger` stops it if no admitted session remains. Non-admin enable-linger fails closed.
 
-A user manager is [asked to stop](OPERATIONS.md#how-a-user-manager-stops) before it is terminated, so `ExecStop=` of user units runs.
+A user manager is [asked to stop](OPERATIONS.md#how-a-user-manager-stops) before it is terminated, so `ExecStop=` of user units runs, except at a sign-out: there Windows ends the session's processes first.
 
 If linger is enabled while the user's interactive manager runs, that manager
 keeps running until sign-out. Then a headless manager replaces it and starts the

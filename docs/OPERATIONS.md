@@ -659,8 +659,11 @@ one. Until a manager has ended, `winctl status` shows its user as `cleanup`.
   <SID> did not stop within 30s; terminated`. It does not make a stop of the
   service or `winctl maintenance` fail. A process that cannot be confirmed to have
   ended does.
-- **At a sign-out** Windows ends the processes of the session itself, so there an
-  orderly stop is a best effort.
+- **At a sign-out** Windows ends the processes of the session itself. In lab runs the
+  user manager was gone before it could be asked, so do not count on `ExecStop=`
+  there. The same goes for a signed-in user during a Windows shutdown, because Windows
+  signs users out first; a stop of the service or `winctl maintenance` before the
+  restart does run it.
 - **A sign-in while the previous manager stops** gets its own manager within about
   ten seconds after that.
 - **`winctl disable-linger`** answers once the manager has stopped, which can take

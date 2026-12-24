@@ -31,9 +31,10 @@ describes. From 0.6.1 or later no drain is needed.
 
 ## Users' own units
 
-- **`ExecStop=` of user units runs.** A user manager is now asked to stop and gets 30
-  seconds for it. Before, a stop of the service, maintenance, the last sign-out and
-  `disable-linger` ended it at once, and the last log lines could be missing.
+- **`ExecStop=` of user units runs** when the service stops, for `winctl maintenance`
+  and for `disable-linger`, and for lingering users also at a Windows shutdown. A user
+  manager is now asked to stop and gets 30 seconds for it. Before, it was ended at
+  once, and the last log lines could be missing.
 - **A manager that is starting is left alone.** A repeated sign-in event, the check
   every ten seconds or a policy change for another user could end it.
 - **Lingering users start side by side.** One logon that hangs, for example without a
@@ -90,8 +91,9 @@ describe the details. No unit file has to change.
 
 - The upgrade itself is stopped by the installed version. Coming from 0.6.4 or
   earlier, user managers are still ended by force that one time.
-- At a sign-out Windows ends the processes of the session itself, so an orderly stop
-  of the user's units is a best effort there.
+- At a sign-out Windows ends the programs of the session itself, before their
+  `ExecStop=` can run. That includes the sign-out at a Windows shutdown. Units of a
+  lingering user that run without a session are not affected.
 - After a failed run, a timer with only `OnUnitActiveSec=` has no next time until its
   unit has started again.
 - A `Type=scm` or `Type=scheduled-task` unit that hangs while it starts can still
