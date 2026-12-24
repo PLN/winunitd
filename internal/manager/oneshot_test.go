@@ -55,7 +55,7 @@ func TestRepeatableOneshotCompletionAndRetainedState(t *testing.T) {
 				t.Fatal("completion did not clean exactly one process per invocation")
 			}
 			logs, err := m.Logs(protocol.LogsParams{Unit: "work.service"})
-			if err != nil || len(logs.Entries) != wantStarts {
+			if err != nil || len(programOutput(logs.Entries)) != wantStarts {
 				t.Fatalf("logs = %+v, %v", logs, err)
 			}
 			if _, err := m.Restart(context.Background(), "work"); err != nil {

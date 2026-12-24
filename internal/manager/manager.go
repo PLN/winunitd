@@ -696,6 +696,7 @@ func (m *Manager) unitStatusLocked(name string) protocol.UnitStatus {
 		if rt.invocation != "" {
 			st.InvocationID = rt.invocation
 		}
+		rt.history.status(&st)
 		if rt.err != "" {
 			st.Error = rt.err
 			if r := core.StatusReason(rt.err); r != "" {

@@ -241,6 +241,11 @@ func (m *Manager) admitLaunchLocked(ctx context.Context, name string, planned *p
 	if rt.state != core.Active || evicted != nil {
 		rt.step(core.EventStartRequested)
 	}
+	if evicted != nil {
+		// Its watcher finds a newer invocation and leaves it alone.
+		rt.noteEnd(m.now(), endVerb(false), rt.history.exitText())
+	}
+	rt.beginAttempt(m.now(), recovery, triggered)
 	launchCtx, cancel := context.WithCancel(ctx)
 	rt.startCancel = cancel
 	return &launchEffect{
@@ -256,6 +261,7 @@ func (m *Manager) settleRecoveryLocked(rt *unitRuntime, refusal error) {
 		return
 	}
 	rt.disarmRestart()
+	rt.endLoop(m.now())
 	if refusal == nil {
 		return
 	}
@@ -333,6 +339,7 @@ func (m *Manager) recordInvocation(effect *launchEffect, invocation, userSID str
 		rt.invocationRevision = effect.revision
 		rt.invocation = invocation
 		rt.removed = false
+		rt.history.invocation = invocation
 		rt.invocationUserSID = userSID
 		rt.invocationLogon, rt.invocationSession, rt.sessionEnded = "", 0, false
 		rt.launchingSession, rt.launchLogoffs = false, nil
@@ -370,7 +377,7 @@ func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process
 
 // adoptProcess records ownership only. The unit stays activating until
 // finishLaunchLocked. false means that the start was overtaken meanwhile.
-func (m *Manager) adoptProcess(effect *launchEffect, proc runtime.Process, pid int) bool {
+func (m *Manager) adoptProcess(effect *launchEffect, proc runtime.Process, pid int, created time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := effect.owner.record
@@ -379,7 +386,12 @@ func (m *Manager) adoptProcess(effect *launchEffect, proc runtime.Process, pid i
 	rt.proc = proc
 	rt.mainPID = pid
 	rt.terminated = false
-	return !m.closed && !rt.stopping && effect.owner.currentLocked(m)
+	rt.history.runStart, rt.history.startedAt = created, created
+	accepted := !m.closed && !rt.stopping && effect.owner.currentLocked(m)
+	if accepted && effect.unit.Service.Type == unit.TypeOneshot {
+		rt.noteStarted(created) // its start succeeds when it has ended
+	}
+	return accepted
 }
 
 // acceptLaunchCleanup marks the process of a failed start as ending.
@@ -427,6 +439,10 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		rt.setCleanup(cleanupWorkload, true)
 	}
 	if canceled {
+		if result.process == nil || result.ended {
+			rt.noteEnd(m.now(), startFailed, joinDetail("start canceled", result.detail))
+			rt.settleEnd(m.now())
+		}
 		return launchDecision{err: errors.Join(errors.New("start canceled"), result.err)}
 	}
 	if result.completed && rt.sessionEnded && !overtaken {
@@ -453,6 +469,8 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 			rt.step(core.EventStartFailed)
 		}
 		rt.err = result.detail
+		rt.noteEnd(m.now(), startFailed, result.detail)
+		defer rt.settleEnd(m.now())
 		decision := launchDecision{err: result.err}
 		if result.retry && !overtaken && core.ShouldRestart(svc.Restart, result.kind) {
 			delay := restartDelay(svc)
@@ -465,6 +483,12 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		return decision
 	}
 	decision := launchDecision{when: m.now()}
+	if result.completed {
+		rt.noteEnd(decision.when, endVerb(false), "exit status 0")
+		defer rt.settleEnd(m.now())
+	} else if rt.state != core.Active {
+		rt.noteStarted(decision.when)
+	}
 	if result.completed && !svc.RemainAfterExit {
 		m.queueBoundStopsLocked(name)
 		rt.publishStartOutcome(core.Inactive)

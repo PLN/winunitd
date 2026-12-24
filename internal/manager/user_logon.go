@@ -80,9 +80,12 @@ func (m *Manager) adoptLaunchLogon(effect *launchEffect, proc runtime.Process, s
 	if logon == runtime.LogonSession {
 		note = fmt.Sprintf("logon: session %d", session)
 	}
-	rt.diagnostics.RecordNote(effect.owner.name, rt.invocation, note)
+	if !rt.history.looping || note != rt.history.logon {
+		rt.note(note)
+	}
+	rt.history.logon = note
 	if missed {
-		m.endSessionLocked(rt)
+		rt.sessionEnded = true
 	}
 	m.mu.Unlock()
 	if logon != runtime.LogonSession {
@@ -92,7 +95,7 @@ func (m *Manager) adoptLaunchLogon(effect *launchEffect, proc runtime.Process, s
 		m.mu.Lock()
 		missed = effect.owner.currentLocked(m) && rt.proc == proc && !rt.sessionEnded
 		if missed {
-			m.endSessionLocked(rt)
+			rt.sessionEnded = true
 		}
 		m.mu.Unlock()
 	}
@@ -101,16 +104,6 @@ func (m *Manager) adoptLaunchLogon(effect *launchEffect, proc runtime.Process, s
 			_ = job.Kill()
 		}
 	}
-}
-
-// endSessionLocked records that the invocation's session signed out.
-func (m *Manager) endSessionLocked(rt *unitRuntime) {
-	rt.sessionEnded = true
-	name := ""
-	if rt.unit != nil {
-		name = rt.unit.Name
-	}
-	rt.diagnostics.RecordNote(name, rt.invocation, sessionEndReason(rt.invocationSession))
 }
 
 // sessionEndCause wraps the error of a start that ended because its session
@@ -157,7 +150,8 @@ func (m *Manager) SessionSignedOut(id uint32) {
 			rt.invocationLogon != runtime.LogonSession || rt.invocationSession != id {
 			continue
 		}
-		m.endSessionLocked(rt)
+		// The end of the invocation puts the reason in its journal.
+		rt.sessionEnded = true
 		if rt.state == core.Active {
 			ends = append(ends, ending{owner: runtimeIdentity{name: name, record: rt, gen: rt.gen}, proc: rt.proc})
 		} else if job := rt.proc.Job(); job != nil {

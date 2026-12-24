@@ -418,9 +418,21 @@ type UnitStatus struct {
 	// UserLogon is the logon of the running invocation's process, "s4u" or
 	// "session"; UserSession, for "session", the session whose token it used.
 	// Both are set only while the invocation owns a process.
-	UserLogon           string `json:"userLogon,omitempty"`
-	UserSession         uint32 `json:"userSession,omitempty"`
-	InvocationID        string `json:"invocationId,omitempty"`
+	UserLogon    string `json:"userLogon,omitempty"`
+	UserSession  uint32 `json:"userSession,omitempty"`
+	InvocationID string `json:"invocationId,omitempty"`
+	// StartedAt is when the main process of the current or last invocation was
+	// created; without a process, when the start succeeded. Restarts counts the
+	// automatic restarts since the last start that was not automatic.
+	StartedAt string `json:"startedAt,omitempty"`
+	Restarts  uint64 `json:"restarts,omitempty"`
+	// The last exit stays until the next one. LastExitCode is nil when the
+	// code is not known. All of these start empty with each manager; the
+	// unit's journal keeps the history.
+	LastExitAt     string  `json:"lastExitAt,omitempty"`
+	LastExitCode   *uint32 `json:"lastExitCode,omitempty"`
+	LastExitReason string  `json:"lastExitReason,omitempty"`
+
 	Error               string `json:"error,omitempty"`
 	LogDroppedRecords   uint64 `json:"logDroppedRecords,omitempty"`
 	LogDroppedBytes     uint64 `json:"logDroppedBytes,omitempty"`

@@ -166,10 +166,17 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 	if !event.owner.currentLocked(m) {
 		return nil
 	}
-	if rt.sessionEnded && !event.limitHit {
+	if event.process != nil && rt.proc != event.process {
+		return nil
+	}
+	signedOut := rt.sessionEnded && !event.limitHit
+	if signedOut {
 		// Killed because its session signed out before it was active.
 		kind, message = core.ExitFailure, sessionEndReason(rt.invocationSession)
 	}
+	// Before the returns below: also an exit whose cleanup is pending is one.
+	rt.noteEnd(m.now(), endVerb(event.limitHit || signedOut), joinDetail(message, event.faults))
+	defer rt.settleEnd(m.now())
 	svc := event.service
 	completed := svc != nil && svc.Type == unit.TypeOneshot && svc.RemainAfterExit && kind == core.ExitSuccess
 	restart := svc != nil && !completed && core.ShouldRestart(svc.Restart, kind)
@@ -250,6 +257,7 @@ func (m *Manager) applyWatchdogCleanup(event watchdogCleanup) bool {
 		return false
 	}
 	rt.err = joinDetail(event.effect.reason, event.faults)
+	rt.noteEnd(m.now(), endVerb(true), rt.err)
 	if event.err != nil {
 		return false
 	}
@@ -305,9 +313,6 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 // invocation. If not, it has failed with the given detail.
 func (m *Manager) releaseExitedProcessLocked(event processExitCompletion, detail string) bool {
 	rt := event.owner.record
-	if rt.proc != event.process {
-		return false
-	}
 	if event.cleanupErr == nil {
 		rt.proc = nil
 		rt.setCleanup(cleanupWorkload, false)
@@ -336,6 +341,10 @@ func (m *Manager) disarmStopScopeLocked(plan *core.Transaction) {
 
 func (m *Manager) disarmStartLocked(name string) {
 	if rt := m.units[name]; rt != nil {
+		if rt.sub == core.SubAutoRestart {
+			rt.endLoop(m.now())
+			rt.note(stopRequested)
+		}
 		rt.stopping = true
 		rt.stopEpoch++
 		m.signalStartCapacityLocked()
@@ -354,6 +363,7 @@ type stopEffect struct {
 	process      runtime.Process
 	cancel       context.CancelFunc
 	stopEligible bool
+	ended        bool // there was something to stop
 }
 
 func (m *Manager) acceptStopCleanup(name string) (*stopEffect, error) {
@@ -370,6 +380,7 @@ func (m *Manager) acceptStopCleanup(name string) (*stopEffect, error) {
 		owner: runtimeIdentity{name: rt.unit.Name, record: rt, gen: rt.gen},
 		unit:  rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog,
 		stopEligible: rt.state == core.Active,
+		ended:        rt.state == core.Active || rt.proc != nil,
 	}
 	rt.disarmRestart()
 	rt.watchdog = nil
@@ -494,6 +505,7 @@ func (m *Manager) acceptRecoveryLocked(request recoveryRequest) *acceptedRecover
 		rt.restartAttempt++
 	}
 	rt.restartDelay = delay
+	rt.noteRestart(m.now(), delay)
 	return &acceptedRecovery{Context: ctx, cancel: cancel, delay: delay, owner: owner}
 }
 

@@ -64,6 +64,7 @@ type unitRuntime struct {
 	nativeProbeError  string
 	health            string
 	probeFailures     int
+	history           unitHistory
 }
 
 // ownedUnit selects the definition that controls an existing invocation. Unit

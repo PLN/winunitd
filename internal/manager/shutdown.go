@@ -350,6 +350,7 @@ func (m *Manager) stopUnitAfterLock(ctx context.Context, name string, release fu
 		cancel()
 	} else if proc != nil {
 		stopErr = m.stopProcessContext(ctx, proc, timeout)
+		m.sawExit(name, proc)
 		if stopErr == nil && proc.Alive() {
 			stopErr = fmt.Errorf("process remains alive after stop")
 		}
@@ -359,6 +360,7 @@ func (m *Manager) stopUnitAfterLock(ctx context.Context, name string, release fu
 	m.applyStopCleanup(workloadCleanup{owner: stopOwner, process: proc, err: stopErr})
 	notifyErr := m.closeNotifyContext(ctx, name, timeout)
 	stopErr = errors.Join(stopErr, notifyErr, hubErr, helperErr)
+	m.noteStop(effect, stopErr)
 	// Release the per-unit op lock before journal.Wait so a hung
 	// capture cannot block later Start/Stop (issue #68). A start that follows
 	// attaches its own output, so take that of this invocation first.
