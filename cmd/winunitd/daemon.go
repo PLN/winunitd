@@ -96,7 +96,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		summary, _, _ := strings.Cut(hold, ":")
 		m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventAdmissionHeld, Reason: summary})
 	}
-	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, m, job, host, stderr)) }()
+	var served serveResult
+	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, served, m, job, host, stderr)) }()
 
 	rel, loadErr := m.Reload()
 	if loadErr != nil {
@@ -124,14 +125,13 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		noteStartupFailure(baseDir, m, err)
 		return err
 	}
-	defer lis.Close()
 	maintenanceLis, err := protocol.ListenPipe(protocol.MaintenancePipeName)
 	if err != nil {
+		_ = lis.Close()
 		err = fmt.Errorf("listen maintenance: %w", err)
 		noteStartupFailure(baseDir, m, err)
 		return err
 	}
-	defer maintenanceLis.Close()
 	if loadErr == nil {
 		logf("loaded %d units, listening on %s", rel.Loaded, protocol.DefaultPipeName)
 	} else {
@@ -139,30 +139,82 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	}
 
 	ctrl := &manager.Control{Units: m, Users: host}
-	serverErr := make(chan error, 1)
+	serving := make(chan serveResult, 1)
 	go func() {
-		err := serveControlEndpoints(ctx, lis, maintenanceLis, ctrl, protocol.DefaultAuthorizer(), ready)
+		result := serveControlEndpoints(ctx, lis, maintenanceLis, ctrl, protocol.DefaultAuthorizer(), ready)
 		cancel() // listener failure also cancels unfinished boot work
-		serverErr <- err
+		serving <- result
 	}()
 	// Control and SCM readiness precede workload activation. A waiting notify
 	// unit must not hide status/stop, and invalid configuration remains repairable.
 	startAdmittedWork(ctx, m, host, hold, loadErr, logf)
-	return <-serverErr
+	served = <-serving
+	return served.err
 }
 
-func serveControlEndpoints(ctx context.Context, control, maintenance net.Listener, handler protocol.Handler, auth protocol.Authorizer, ready func()) error {
+func serveControlEndpoints(ctx context.Context, control, maintenance net.Listener, handler protocol.Handler, auth protocol.Authorizer, ready func()) serveResult {
+	return serveEndpoints(ctx, ready,
+		func(ctx context.Context) error { return protocol.Serve(ctx, control, handler, auth) },
+		func(ctx context.Context) error { return protocol.ServeMaintenance(ctx, maintenance, handler, auth) })
+}
+
+// endpointCloseLimit bounds the wait for the control endpoints to close, so
+// that a listener stuck inside the OS cannot keep the units from being stopped.
+// Tests shorten it.
+var endpointCloseLimit = 5 * time.Second
+
+var errEndpointsOpen = errors.New("closing the control endpoints did not finish")
+
+// serveResult is how serving the control endpoints ended.
+type serveResult struct {
+	err     error     // a cancellation when a requested stop ended it cleanly
+	stopped time.Time // when the stop was requested or an endpoint failed
+}
+
+// serveEndpoints runs the endpoints until ctx ends or one of them fails, and
+// then waits at most endpointCloseLimit for all. Each endpoint owns closing its
+// listener: a second Close would wait for a stuck first one.
+func serveEndpoints(ctx context.Context, ready func(), endpoints ...func(context.Context) error) serveResult {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan error, 2)
-	go func() { results <- protocol.Serve(ctx, control, handler, auth) }()
-	go func() { results <- protocol.ServeMaintenance(ctx, maintenance, handler, auth) }()
+	results := make(chan error, len(endpoints))
+	for _, serve := range endpoints {
+		go func() { results <- serve(ctx) }()
+	}
 	if ready != nil {
 		ready()
 	}
-	first := <-results
+	var failed error
+	record := func(err error) {
+		if !runtime.IsCancellation(err) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	open := len(endpoints)
+	select {
+	case err := <-results:
+		record(err)
+		open--
+	case <-ctx.Done():
+	}
+	stopped := time.Now()
 	cancel()
-	return errors.Join(first, <-results)
+	limit := time.NewTimer(endpointCloseLimit)
+	defer limit.Stop()
+	for ; open > 0; open-- {
+		select {
+		case err := <-results:
+			record(err)
+			continue
+		case <-limit.C:
+			record(errEndpointsOpen)
+		}
+		break
+	}
+	if failed == nil {
+		failed = ctx.Err()
+	}
+	return serveResult{err: failed, stopped: stopped}
 }
 
 // runningBuild identifies this binary for the compatibility floor, with the
@@ -221,11 +273,21 @@ func startUserReconciliation(ctx context.Context, host *manager.UserHost) <-chan
 // stopBudget leaves time to record a failed stop before SCM's own limit.
 const stopBudget = runtime.PreshutdownTimeout - 5*time.Second
 
-func finish(baseDir string, m *manager.Manager, job *runtime.DaemonJob, host *manager.UserHost, stderr io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopBudget)
+// finish stops everything within what is left of stopBudget since served ended,
+// and records what failed, also in serving. served is zero when nothing served.
+func finish(baseDir string, served serveResult, m *manager.Manager, job *runtime.DaemonJob, host *manager.UserHost, stderr io.Writer) error {
+	since := served.stopped
+	if since.IsZero() {
+		since = time.Now()
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), since.Add(stopBudget))
 	defer cancel()
 	err := finishContext(ctx, m, job, host, stderr)
-	noteStopFailure(baseDir, err)
+	failed := err
+	if !runtime.IsCancellation(served.err) {
+		failed = errors.Join(served.err, err)
+	}
+	noteStopFailure(baseDir, failed)
 	return err
 }
 

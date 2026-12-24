@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
@@ -56,7 +57,57 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	if base := os.Getenv("WINUNITD_TEST_STUCK_LISTENER"); base != "" {
+		os.Exit(serveWithStuckListener(base))
+	}
 	os.Exit(m.Run())
+}
+
+// stuckListener is a control pipe whose close never returns.
+type stuckListener struct{}
+
+func (stuckListener) Accept() (net.Conn, error) { select {} }
+func (stuckListener) Close() error              { select {} }
+func (stuckListener) Addr() net.Addr            { return &net.UnixAddr{Name: "stuck"} }
+
+// serveWithStuckListener runs a whole user manager in this process, which joins
+// its daemon job, and asks it to stop.
+func serveWithStuckListener(base string) int {
+	endpointCloseLimit = 200 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	listenUserControl = func(string) (net.Listener, error) {
+		time.AfterFunc(100*time.Millisecond, cancel)
+		return stuckListener{}, nil
+	}
+	sid, err := protocol.CurrentUserSID()
+	if err == nil {
+		err = serveUser(ctx, sid, base, os.Stderr)
+	}
+	fmt.Println("returned:", err)
+	return 0
+}
+
+// The manager stops its units and returns also when its control pipe does not
+// close, and records that.
+func TestStuckListenerDoesNotHoldUpTheStop(t *testing.T) {
+	base := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = append(os.Environ(), "WINUNITD_TEST_STUCK_LISTENER="+base)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "returned: "+errEndpointsOpen.Error()) {
+		t.Fatalf("stop with a stuck listener: %v\n%s", err, out)
+	}
+	log, err := os.ReadFile(journal.DaemonLogPath(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{journal.DaemonEventClose, journal.DaemonEventStopFailed, errEndpointsOpen.Error()} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("daemon log lacks %q:\n%s", want, log)
+		}
+	}
 }
 
 const testUserPipePrefix = `\\.\pipe\winunitd-test\user\`
