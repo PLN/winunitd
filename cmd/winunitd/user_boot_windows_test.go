@@ -162,3 +162,46 @@ func TestWindowsUserControlBindFailureDoesNotLaunchEnabledUnits(t *testing.T) {
 		t.Fatalf("unreachable user manager launched an enabled workload: %v", err)
 	}
 }
+
+// Without this a user manager that cannot load its units ends, and nothing is
+// left to ask for the reason.
+func TestWindowsUserManagerReportsUnloadableUnits(t *testing.T) {
+	sid, err := protocol.CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	units := filepath.Join(base, "units")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1025 {
+		if err := os.WriteFile(filepath.Join(units, fmt.Sprintf("u%04d.target", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pipe := newTestUserPipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "--user-manager", sid, "--base-dir", base)
+	cmd.Env = append(os.Environ(), "WINUNITD_TEST_DAEMON=1", "WINUNITD_TEST_USER_PIPE="+pipe)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	for {
+		conn, err := protocol.DialPipe(ctx, pipe)
+		if err == nil {
+			defer conn.Close()
+			status, err := protocol.NewClient(conn).Status(ctx, "")
+			if err != nil || status.Machine.State != "degraded" || !strings.Contains(status.Machine.ConfigError, "1024 unit files") {
+				t.Fatalf("status: %+v, %v", status, err)
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("user manager did not serve status: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

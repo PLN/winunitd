@@ -861,10 +861,15 @@ func (c *cli) daemonReload() int {
 	if got.Cycle != "" {
 		fmt.Fprintf(c.stderr, "ordering cycle: %s\n", got.Cycle)
 	}
-	fmt.Fprintf(c.stdout, "Reloaded %d units.\n", got.Loaded)
 	if len(got.Errors) > 0 || got.Cycle != "" {
+		kept := "Previous configuration retained."
+		if got.ConfigRevision == "" {
+			kept = "No configuration loaded."
+		}
+		fmt.Fprintf(c.stderr, "Reload rejected. %s\n", kept)
 		return 1
 	}
+	fmt.Fprintf(c.stdout, "Reloaded %d units.\n", got.Loaded)
 	return 0
 }
 
@@ -902,6 +907,15 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		m := st.Machine
 		fmt.Fprintf(c.stdout, "winunitd\n")
 		fmt.Fprintf(c.stdout, "  State: %s\n", m.State)
+		if m.ConfigError != "" {
+			fmt.Fprintf(c.stdout, "  ConfigError: %s\n", m.ConfigError)
+		}
+		for _, issue := range m.ConfigIssues {
+			fmt.Fprintf(c.stdout, "  ConfigIssue: %s: %s\n", issue.Unit, issue.Reason)
+		}
+		if m.ConfigIssuesOmitted != 0 {
+			fmt.Fprintf(c.stdout, "  ConfigIssue: %d more, see winctl list-units\n", m.ConfigIssuesOmitted)
+		}
 		if m.UnitDirectory != "" {
 			fmt.Fprintf(c.stdout, "  UnitDirectory: %s\n", m.UnitDirectory)
 		}
@@ -990,6 +1004,9 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		fmt.Fprintf(c.stdout, "● %s\n", title)
 		fmt.Fprintf(c.stdout, "     Loaded: %s (%s; %s)\n", u.LoadState, u.Path, enabled)
 		fmt.Fprintf(c.stdout, "     Active: %s\n", u.ActiveState)
+		if u.ConfigError != "" && u.ConfigError != u.Error {
+			fmt.Fprintf(c.stdout, "ConfigError: %s\n", u.ConfigError)
+		}
 		if u.NativeObservationError != "" {
 			fmt.Fprintf(c.stdout, "Native observation: %s\n", u.NativeObservationError)
 		}
@@ -1114,7 +1131,11 @@ func (c *cli) printListUnits(got *protocol.ListUnitsResult) int {
 		if u.MainPID != 0 {
 			pid = fmt.Sprintf("%d", u.MainPID)
 		}
-		fmt.Fprintf(c.stdout, "%-28s %-8s %-12s %-8s %-8s %s\n", u.Name, u.LoadState, u.ActiveState, en, pid, u.Description)
+		description := u.Description
+		if u.ConfigError != "" {
+			description = "ConfigError: " + u.ConfigError
+		}
+		fmt.Fprintf(c.stdout, "%-28s %-8s %-12s %-8s %-8s %s\n", u.Name, u.LoadState, u.ActiveState, en, pid, description)
 	}
 	return 0
 }

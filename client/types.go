@@ -71,6 +71,7 @@ type (
 	ProtocolCapabilities  = protocol.ProtocolCapabilities
 	StatusResult          = protocol.StatusResult
 	MachineStatus         = protocol.MachineStatus
+	ConfigIssue           = protocol.ConfigIssue
 	UserManagerStatus     = protocol.UserManagerStatus
 	UserRecoveryStatus    = protocol.UserRecoveryStatus
 	DaemonEvent           = protocol.DaemonEvent

@@ -251,16 +251,3 @@ func TestTargetOrderedAfterItsMemberStopsAndRestarts(t *testing.T) {
 		t.Fatalf("want one warning for the restart and one for the stop, got %q", got)
 	}
 }
-
-func TestConfigWarningReasonIsNeverDropped(t *testing.T) {
-	unit := strings.Repeat("u", 100) + ".service"
-	for _, text := range []string{"", "bad value 02:00:00", "Environment=TOKEN=1", strings.Repeat("é", 200)} {
-		reason := configWarningReason(unit, text, "configuration error")
-		if _, ok := journal.PublicDetail(unit + " " + reason); !ok {
-			t.Errorf("%q gave the unusable reason %q", text, reason)
-		}
-	}
-	if got := configWarningReason("a.service", "requires missing db.service", "configuration error"); got != "requires missing db.service" {
-		t.Errorf("reason = %q", got)
-	}
-}

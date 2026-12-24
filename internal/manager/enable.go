@@ -245,8 +245,19 @@ func (m *Manager) parsedUnitsLocked() []*unit.Unit {
 func (m *Manager) rebuildGraphWithLinks(links map[string][]string, build func([]*unit.Unit) (*core.Graph, error)) error {
 	m.mu.Lock()
 	parsed := m.parsedUnitsLocked()
+	var loaded []*unit.Unit
+	for _, u := range parsed {
+		if rt := m.units[core.NormalizeName(u.Name)]; !rt.unavailable {
+			loaded = append(loaded, u)
+		}
+	}
+	unusable := m.unusable // replaced only under configMu, never modified
 	m.mu.Unlock()
 	g, err := build(withEnabledWants(parsed, links))
+	if err != nil {
+		return err
+	}
+	boot, err := buildBootGraph(g, loaded, unusable, links)
 	if err != nil {
 		return err
 	}
@@ -256,5 +267,6 @@ func (m *Manager) rebuildGraphWithLinks(links map[string][]string, build func([]
 		return protocol.ErrFailed("manager is shutting down or closed")
 	}
 	m.acceptEnabledGraphLocked(g, links)
+	m.bootGraph = boot
 	return nil
 }

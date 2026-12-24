@@ -93,11 +93,12 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	}
 	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, m, job, nil, stderr)) }()
 
-	rel, err := m.Reload()
-	if err != nil {
-		err = fmt.Errorf("load units: %w", err)
-		noteStartupFailure(baseDir, m, err)
-		return err
+	rel, loadErr := m.Reload()
+	if loadErr != nil {
+		fmt.Fprintf(stderr, "winunitd: load units: %v; control remains available for repair\n", loadErr)
+	}
+	if rel == nil {
+		rel = &protocol.DaemonReloadResult{}
 	}
 	for _, e := range rel.Errors {
 		fmt.Fprintf(stderr, "winunitd: %s\n", e)
@@ -123,11 +124,13 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	}()
 	// As in the SYSTEM manager, pending readiness must not hide status/stop
 	// or prevent a boot workload from consulting its own control endpoint.
-	if _, err := m.Boot(ctx); err != nil {
-		fmt.Fprintf(stderr, "winunitd: start %s: %v\n", manager.DefaultTarget, err)
-	}
-	if err := m.SyncGraphicalSession(ctx); err != nil {
-		fmt.Fprintf(stderr, "winunitd: %s: %v\n", manager.GraphicalSessionTarget, err)
+	if loadErr == nil {
+		if _, err := m.Boot(ctx); err != nil {
+			fmt.Fprintf(stderr, "winunitd: start %s: %v\n", manager.DefaultTarget, err)
+		}
+		if err := m.SyncGraphicalSession(ctx); err != nil {
+			fmt.Fprintf(stderr, "winunitd: %s: %v\n", manager.GraphicalSessionTarget, err)
+		}
 	}
 
 	ch := make(chan runtime.SessionChange, 32)
