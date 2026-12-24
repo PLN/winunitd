@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 )
 
@@ -198,5 +200,39 @@ func TestSessionFailuresHaveBoundedRetentionAndWireDetails(t *testing.T) {
 	s = userSnapshotFromWire(t, client).UserHost
 	if len(s.SessionFailures) != 0 || s.OmittedSessionFailures != 0 {
 		t.Fatal("authoritative empty enumeration retained failures")
+	}
+}
+
+// Status tells why nobody gets a user manager, also when none is running, and
+// stops telling it after the repair.
+func TestStatusShowsSessionFailuresAndTheAdmissionError(t *testing.T) {
+	h := NewUserHost(UserHostConfig{
+		AdmissionError: errors.New("invalid user admission policy: unexpected end of JSON input"),
+		QueryToken: func(uint32) (*runtime.UserToken, error) {
+			return nil, errors.New("target profile: access is denied")
+		},
+	})
+	t.Cleanup(h.Close)
+	client := snapshotControlClient(t, &Control{Units: testManager(t, nil), Users: h})
+	status := func() *protocol.MachineStatus {
+		st, err := client.Status(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Machine
+	}
+	h.Logon(7)
+	ms := status()
+	if ms.UserAdmissionError != "invalid user admission policy: unexpected end of JSON input" {
+		t.Fatalf("admission error %q", ms.UserAdmissionError)
+	}
+	if len(ms.UserSessionFailures) != 1 || ms.UserSessionFailures[0].SessionID != 7 || ms.UserSessionFailures[0].Error != "target profile: access is denied" {
+		t.Fatalf("session failures %+v", ms.UserSessionFailures)
+	}
+	h.scheduleAdmissionRefresh(filepath.Join(t.TempDir(), "user-admission.json"))
+	waitCond(t, func() bool { return status().UserAdmissionError == "" })
+	h.Logoff(7)
+	if ms := status(); len(ms.UserSessionFailures) != 0 {
+		t.Fatalf("session failures after the sign-out %+v", ms.UserSessionFailures)
 	}
 }

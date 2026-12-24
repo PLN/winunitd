@@ -43,7 +43,11 @@ func (m *Manager) rejectStartLocked(name string, planned *plannedStart, message 
 		return
 	}
 	if skipped {
-		rt.disarmRestart() // the condition that skips this start holds for the restart too
+		// The condition that skips this start holds for the restart too.
+		if rt.sub == core.SubAutoRestart || rt.refusedRestart != nil {
+			rt.endLoop(m.now())
+		}
+		rt.disarmRestart()
 	}
 	if (rt.state != core.Inactive && rt.state != core.Failed) || rt.proc != nil || rt.cleanupPending() {
 		return
@@ -166,10 +170,17 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 	if !event.owner.currentLocked(m) {
 		return nil
 	}
-	if rt.sessionEnded && !event.limitHit {
+	if event.process != nil && rt.proc != event.process {
+		return nil
+	}
+	signedOut := rt.sessionEnded && !event.limitHit
+	if signedOut {
 		// Killed because its session signed out before it was active.
 		kind, message = core.ExitFailure, sessionEndReason(rt.invocationSession)
 	}
+	// Before the returns below: also an exit whose cleanup is pending is one.
+	rt.noteEnd(m.now(), endVerb(event.limitHit || signedOut), joinDetail(message, event.faults))
+	defer rt.settleEnd(m.now())
 	svc := event.service
 	completed := svc != nil && svc.Type == unit.TypeOneshot && svc.RemainAfterExit && kind == core.ExitSuccess
 	restart := svc != nil && !completed && core.ShouldRestart(svc.Restart, kind)
@@ -250,6 +261,7 @@ func (m *Manager) applyWatchdogCleanup(event watchdogCleanup) bool {
 		return false
 	}
 	rt.err = joinDetail(event.effect.reason, event.faults)
+	rt.noteEnd(m.now(), endVerb(true), rt.err)
 	if event.err != nil {
 		return false
 	}
@@ -287,7 +299,12 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 	}
 	if rt.cleanupPending() {
 		// A stale watcher must not repeat completed cleanup. An uncertain stop
-		// keeps its resource owner even when the main process has exited.
+		// keeps its resource owner even when the main process has exited, but
+		// then nothing else tells of that exit. An active unit is being stopped.
+		if rt.state != core.Active {
+			rt.noteExit(m.now())
+			rt.settleEnd(m.now())
+		}
 		return nil
 	}
 	effect := &processExitEffect{
@@ -305,9 +322,6 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 // invocation. If not, it has failed with the given detail.
 func (m *Manager) releaseExitedProcessLocked(event processExitCompletion, detail string) bool {
 	rt := event.owner.record
-	if rt.proc != event.process {
-		return false
-	}
 	if event.cleanupErr == nil {
 		rt.proc = nil
 		rt.setCleanup(cleanupWorkload, false)
@@ -336,6 +350,11 @@ func (m *Manager) disarmStopScopeLocked(plan *core.Transaction) {
 
 func (m *Manager) disarmStartLocked(name string) {
 	if rt := m.units[name]; rt != nil {
+		now := m.now()
+		rt.endLoop(now)
+		if rt.sub == core.SubAutoRestart {
+			rt.note(now, stopRequested)
+		}
 		rt.stopping = true
 		rt.stopEpoch++
 		m.signalStartCapacityLocked()
@@ -494,6 +513,7 @@ func (m *Manager) acceptRecoveryLocked(request recoveryRequest) *acceptedRecover
 		rt.restartAttempt++
 	}
 	rt.restartDelay = delay
+	rt.noteRestart(m.now(), delay)
 	return &acceptedRecovery{Context: ctx, cancel: cancel, delay: delay, owner: owner}
 }
 

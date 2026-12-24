@@ -160,6 +160,11 @@ func (m *Manager) completeNativeProbe(probe *nativeProbe, inactive bool, err err
 		// Native managers own restart policy. Confirmed inactivity updates this
 		// accepted proxy and stops BindsTo dependents, without restarting either.
 		rt.state, rt.sub = core.Inactive, core.SubNone
+		what := "service"
+		if probe.task != "" {
+			what = "scheduled task"
+		}
+		rt.note(m.now(), "the "+what+" ended outside winunitd")
 		m.queueBoundStopsLocked(probe.owner.name)
 	}
 }

@@ -325,6 +325,40 @@ func TestClientAcceptsMatchingUserServerOwner(t *testing.T) {
 	}
 }
 
+// An administrator may not open the process of another user's manager. Then,
+// and only then, the owner of the pipe decides.
+func TestClientChecksThePipeOwnerWhenTheServerIsClosedToIt(t *testing.T) {
+	sid, err := CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf(`\\.\pipe\winunitd-owner-denied-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	lis, client, server := listenDialKeep(t, func() (net.Listener, error) {
+		return listenUserPipe(name, sid)
+	}, name)
+	defer lis.Close()
+	defer client.Close()
+	defer server.Close()
+
+	refuse := func(cause error) func(net.Conn, uint32) (windows.Token, error) {
+		return func(net.Conn, uint32) (windows.Token, error) {
+			return 0, fmt.Errorf("open server process 42: %w", cause)
+		}
+	}
+	denied := refuse(windows.ERROR_ACCESS_DENIED)
+	if err := verifyUserServer(client, sid, denied); err != nil {
+		t.Fatalf("the user's own pipe: %v", err)
+	}
+	for _, other := range []string{"S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-544"} {
+		if err := verifyUserServer(client, other, denied); err == nil || !strings.Contains(err.Error(), "possible squat") || !strings.Contains(err.Error(), "open server process 42") {
+			t.Fatalf("a pipe that %s does not own: %v", other, err)
+		}
+	}
+	if err := verifyUserServer(client, sid, refuse(windows.ERROR_INVALID_PARAMETER)); !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		t.Fatalf("a server that is gone: %v", err)
+	}
+}
+
 func TestClientAcceptsControlServerOwner(t *testing.T) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &tok); err != nil {

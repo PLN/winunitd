@@ -1841,3 +1841,64 @@ func TestCLIReportsBrokenUnits(t *testing.T) {
 		t.Errorf("problem still reported after repair:\n%s", out)
 	}
 }
+
+func TestPrintStatusTellsWhatHappened(t *testing.T) {
+	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.Local)
+	code := uint32(42)
+	print := func(st *protocol.StatusResult) string {
+		var out bytes.Buffer
+		(&cli{stdout: &out}).printStatus(st)
+		return out.String()
+	}
+	machine := print(&protocol.StatusResult{Machine: &protocol.MachineStatus{
+		State: "running",
+		DaemonEvents: []protocol.DaemonEvent{{
+			Timestamp: stamp.UTC().Format(time.RFC3339Nano), Code: "configuration.warning", Unit: "work.service",
+			Reason: "listen 127.0.0.1:8080: address in use",
+		}},
+		UserAdmissionError:         "unexpected end of JSON input",
+		UserSessionFailures:        []protocol.UserSessionFailure{{SessionID: 3, Stage: "token-profile", Error: "access is denied"}},
+		OmittedUserSessionFailures: 2,
+	}})
+	unit := print(&protocol.StatusResult{Unit: &protocol.UnitStatus{
+		Name: "work.service", ActiveState: "active",
+		StartedAt: stamp.UTC().Format(time.RFC3339Nano), LastExitAt: stamp.UTC().Format(time.RFC3339Nano),
+		LastExitCode: &code, LastExitReason: "resource-limit",
+		LogDroppedRecords: 1, LogDroppedBytes: 9, LogStorageErrors: 2, LogLastStorageError: "disk full",
+	}})
+	for _, want := range []string{
+		"  Daemon event: 2026-03-04 05:06:07 configuration.warning work.service: listen 127.0.0.1:8080: address in use\n",
+		"  UserAdmissionError: unexpected end of JSON input\n",
+		"  User manager not started: session 3: token-profile: access is denied\n",
+		"  User manager not started: 2 more sessions\n",
+		"    Started: 2026-03-04 05:06:07\n   Restarts: 0\n",
+		"  Last exit: 2026-03-04 05:06:07; resource-limit; exit status 42\n",
+		"    Journal: 1 dropped records, 9 dropped bytes, 2 storage errors (manager lifetime)\nJournal error: disk full\n",
+	} {
+		if !strings.Contains(machine+unit, want) {
+			t.Errorf("status lacks %q:\n%s%s", want, machine, unit)
+		}
+	}
+
+	// A unit that never got a process has restarts, and a program of ExecStop=
+	// has a code of its own.
+	unit = print(&protocol.StatusResult{Unit: &protocol.UnitStatus{Name: "work.service", ActiveState: "activating", Restarts: 14}}) +
+		print(&protocol.StatusResult{Unit: &protocol.UnitStatus{
+			Name: "work.service", ActiveState: "failed", LastExitAt: stamp.UTC().Format(time.RFC3339Nano),
+			LastExitCode: &code, LastExitReason: "stopped by request; ExecStop: exit status 27",
+		}})
+	for _, want := range []string{"   Restarts: 14\n", "; ExecStop: exit status 27; exit status 42\n"} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("status lacks %q:\n%s", want, unit)
+		}
+	}
+
+	// A manager before 0.6.4 does not send these fields.
+	old := print(&protocol.StatusResult{Machine: &protocol.MachineStatus{State: "running"}}) +
+		print(&protocol.StatusResult{Unit: &protocol.UnitStatus{Name: "work.service", ActiveState: "active", MainPID: 42}})
+	for _, unwanted := range []string{"Started", "Restarts", "Last exit", "Journal", "UserAdmissionError", "not started"} {
+		if strings.Contains(old, unwanted) {
+			t.Errorf("status of an older manager has %q:\n%s", unwanted, old)
+		}
+	}
+}

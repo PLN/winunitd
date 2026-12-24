@@ -53,7 +53,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	// The floor is evaluated before any admission: a held manager keeps its
 	// endpoints for diagnosis and repair but starts no work this lifetime.
 	hold := startupHold(baseDir, runningBuild())
-	m, err := manager.New(manager.Config{BaseDir: baseDir, Daemon: job, DaemonEventEmit: winevt.Emit, AdmissionHold: hold})
+	previousCrash, crashFileErr := journal.ArmCrashFile(baseDir)
+	m, err := manager.New(manager.Config{BaseDir: baseDir, Daemon: job, DaemonEventEmit: winevt.Emit, AdmissionHold: hold, PreviousCrash: previousCrash})
 	if err != nil {
 		closeErr := job.Close()
 		if closeErr == nil {
@@ -78,11 +79,12 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		logf("user admission policy: %v", admissionErr)
 	}
 	host := manager.NewUserHost(manager.UserHostConfig{
-		Admission: admission,
-		Exe:       exe,
-		Daemon:    job,
-		LingerDir: filepath.Join(baseDir, "linger"),
-		Logf:      logf,
+		Admission:      admission,
+		AdmissionError: admissionErr,
+		Exe:            exe,
+		Daemon:         job,
+		LingerDir:      filepath.Join(baseDir, "linger"),
+		Logf:           logf,
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
@@ -100,6 +102,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, served, m, job, host, stderr)) }()
 
 	rel, loadErr := m.Reload()
+	noteCrashFile(m, stderr, crashFileErr)
 	if loadErr != nil {
 		logf("load units: %v; control remains available for repair", loadErr)
 	}
@@ -125,6 +128,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		noteStartupFailure(baseDir, m, err)
 		return err
 	}
+	m.ReportUnclosedRun()
 	maintenanceLis, err := protocol.ListenPipe(protocol.MaintenancePipeName)
 	if err != nil {
 		_ = lis.Close()

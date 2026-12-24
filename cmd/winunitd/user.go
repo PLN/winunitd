@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
@@ -56,6 +57,8 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		return err
 	}
 
+	previousCrash, crashFileErr := journal.ArmCrashFile(baseDir)
+
 	job, err := runtime.OpenDaemonJob()
 	if err != nil {
 		noteStartupFailure(baseDir, nil, err)
@@ -78,6 +81,7 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		UserScope:       true,
 		NotifySID:       sid,
 		DaemonEventEmit: winevt.Emit,
+		PreviousCrash:   previousCrash,
 		HasInteractiveSession: func() bool {
 			return runtime.SIDHasInteractiveSession(sid)
 		},
@@ -95,6 +99,7 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, served, m, job, nil, stderr)) }()
 
 	rel, loadErr := m.Reload()
+	noteCrashFile(m, stderr, crashFileErr)
 	if loadErr != nil {
 		fmt.Fprintf(stderr, "winunitd: load units: %v; control remains available for repair\n", loadErr)
 	}

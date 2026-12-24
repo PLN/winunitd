@@ -64,6 +64,8 @@ type unitRuntime struct {
 	nativeProbeError  string
 	health            string
 	probeFailures     int
+	history           unitHistory
+	startedSeq        uint64 // the last daemon-log record before the last successful start
 }
 
 // ownedUnit selects the definition that controls an existing invocation. Unit

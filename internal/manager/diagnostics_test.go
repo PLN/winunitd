@@ -71,7 +71,13 @@ func TestRejectedTransitionDoesNotWaitForConsoleLogging(t *testing.T) {
 		t.Fatal("diagnostic persistence did not join manager close", err)
 	}
 	entries, err := m.journal.Read("work.target")
-	if err != nil || len(entries) != 1 || entries[0].Stream != "daemon" || !strings.Contains(entries[0].Message, "illegal transition") {
+	rejected := 0
+	for _, entry := range entries {
+		if entry.Stream == "daemon" && strings.Contains(entry.Message, "illegal transition") {
+			rejected++
+		}
+	}
+	if err != nil || rejected != 1 {
 		t.Fatalf("rejection diagnostic was not retained: entries=%d error=%v", len(entries), err)
 	}
 }

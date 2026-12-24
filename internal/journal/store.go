@@ -850,7 +850,9 @@ func (s *Store) scan(ctx context.Context, unit string, logs []*os.File, since ti
 	return page.entries, page.next, page.more, err
 }
 
-// logDisorder is more than lines of one unit are ever written out of order.
+// logDisorder is more than lines of one unit are normally written out of order.
+// The line of an exit has the time of the exit, and a long ExecStop= can come
+// before it is written; that matters only once the line of a cursor is gone.
 const logDisorder = time.Minute
 
 // endOfTime is later than any time a record can hold.

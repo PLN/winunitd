@@ -315,6 +315,7 @@ WorkingDirectory=C:\Tools
 		if err != nil {
 			t.Fatal(err)
 		}
+		logs.Entries = programOutput(logs.Entries)
 		if len(logs.Entries) >= 2 {
 			break
 		}

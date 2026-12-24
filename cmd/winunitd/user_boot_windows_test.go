@@ -72,6 +72,11 @@ func TestWindowsUserControlRemainsAvailableDuringNotifyBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
+	// The previous run of this manager left a trace.
+	trace := filepath.Join(base, journal.DaemonDirName, "crash.txt")
+	if err := os.WriteFile(trace, []byte("panic: boom\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pipe := newTestUserPipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -122,6 +127,10 @@ func TestWindowsUserControlRemainsAvailableDuringNotifyBoot(t *testing.T) {
 	}
 	defer conn.Close()
 	client := protocol.NewClient(conn)
+	machine, err := client.Status(ctx, "")
+	if err != nil || !strings.Contains(fmt.Sprintf("%+v", machine.Machine.DaemonEvents), "previous run crashed: panic: boom") {
+		t.Fatalf("status does not tell the crash of the previous run: %+v %v", machine, err)
+	}
 	status, err := client.Status(ctx, name)
 	if err != nil || status.Unit.ActiveState != core.Activating.String() || status.Unit.MainPID != childPID {
 		t.Fatalf("pending notify status unavailable: %+v %v", status, err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/journal"
+	"github.com/PLN/winunitd/internal/protocol"
 )
 
 func TestNewReleasesStoresWhenDaemonLogOpenFails(t *testing.T) {
@@ -198,3 +200,162 @@ func TestTimerStorageStaysOnStatusAndListTimers(t *testing.T) {
 }
 
 func uint32Ptr(n uint32) *uint32 { return &n }
+
+// Status shows the events that still matter: not a repaired problem, and
+// nothing from before the previous run.
+func TestStatusLeavesOutRepairedProblems(t *testing.T) {
+	dir := t.TempDir()
+	units := filepath.Join(dir, "units")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const limited = "[Unit]\nStartLimitIntervalSec=1h\nStartLimitBurst=1\n[Service]\nExecStart=C:\\Tools\\limited.exe\nRestart=on-failure\n"
+	writeUnit(t, units, "limited.service", limited)
+	writeUnit(t, units, "typo.service", "[Service]\nExecStrat=C:\\Tools\\typo.exe\n")
+	run := func() *Manager {
+		m, err := New(Config{BaseDir: dir, Launch: &scriptedLauncher{exitNth: map[int]int{0: 2}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		if _, err := m.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	count := func(m *Manager, code string) (n int) {
+		for _, ev := range machineStatus(t, m).DaemonEvents {
+			if ev.Code == code {
+				n++
+			}
+		}
+		return n
+	}
+
+	m := run()
+	if _, err := m.Enable("limited"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(m, journal.DaemonEventConfigurationWarning); n != 1 {
+		t.Fatalf("%d configuration warnings after the load and an enable", n)
+	}
+	writeUnit(t, units, "typo.service", "[Service]\nExecStart=C:\\Tools\\typo.exe\n")
+	if _, err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(m, journal.DaemonEventConfigurationWarning); n != 0 {
+		t.Fatalf("%d configuration warnings after the repair", n)
+	}
+
+	if _, err := m.Start(context.Background(), "limited"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, func() bool { return count(m, journal.DaemonEventStartLimit) == 1 })
+	if _, err := m.Start(context.Background(), "typo"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(m, journal.DaemonEventStartLimit); n != 1 {
+		t.Fatalf("the start of another unit left %d start limits", n)
+	}
+	m.Close()
+
+	m = run()
+	if n := count(m, journal.DaemonEventStartLimit); n != 1 {
+		t.Fatalf("%d start limits from the previous run", n)
+	}
+	m.Close()
+	m = run()
+	if opens, limits := count(m, journal.DaemonEventOpen), count(m, journal.DaemonEventStartLimit); opens != 2 || limits != 0 {
+		t.Fatalf("from two runs ago: %d opens, %d start limits", opens, limits)
+	}
+}
+
+func TestStatusDropsAStartLimitOnceTheUnitStarts(t *testing.T) {
+	m := managerWith(t, &scriptedLauncher{exitNth: map[int]int{0: 2}}, map[string]string{
+		"limited.service": "[Unit]\nStartLimitIntervalSec=1h\nStartLimitBurst=1\n[Service]\nExecStart=C:\\Tools\\limited.exe\nRestart=on-failure\n",
+	})
+	limits := func() bool {
+		return slices.ContainsFunc(machineStatus(t, m).DaemonEvents, func(ev protocol.DaemonEvent) bool {
+			return ev.Code == journal.DaemonEventStartLimit
+		})
+	}
+	if _, err := m.Start(context.Background(), "limited"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, limits)
+	if _, err := m.Start(context.Background(), "limited"); err != nil {
+		t.Fatal(err)
+	}
+	if limits() {
+		t.Fatal("status still shows the start limit of a unit that runs again")
+	}
+}
+
+// A previous run that ended badly is one event, after the warnings of the
+// first load. A user manager is normally ended without a close record.
+func TestFirstLoadReportsHowThePreviousRunEnded(t *testing.T) {
+	const crash = "previous run crashed: panic: boom; trace in daemon"
+	const unclosed = "previous run ended without closing (killed, power loss, or no trace could be written)"
+	for _, tc := range []struct {
+		name      string
+		codes     []string // what the previous run recorded
+		crash     string
+		userScope bool
+		want      string
+	}{
+		{name: "first run"},
+		{name: "clean", codes: []string{journal.DaemonEventOpen, journal.DaemonEventClose, journal.DaemonEventStopFailed}},
+		{name: "killed", codes: []string{journal.DaemonEventOpen, journal.DaemonEventConfigurationWarning}, want: unclosed},
+		{name: "crashed", codes: []string{journal.DaemonEventOpen}, crash: crash, want: crash},
+		{name: "user manager ended", codes: []string{journal.DaemonEventOpen}, userScope: true},
+		{name: "user manager crashed", codes: []string{journal.DaemonEventOpen}, crash: crash, userScope: true, want: crash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			before, err := journal.OpenDaemonLog(dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, code := range tc.codes {
+				before.Record(journal.DaemonEvent{Code: code})
+			}
+			if err := before.CloseContext(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			units := filepath.Join(dir, "units")
+			if err := os.MkdirAll(units, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeUnit(t, units, "typo.service", "[Service]\nExecStrat=C:\\Tools\\typo.exe\n")
+			m, err := New(Config{BaseDir: dir, Launch: &fakeLauncher{}, PreviousCrash: tc.crash, UserScope: tc.userScope})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(m.Close)
+			for range 2 {
+				if _, err := m.Reload(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			previous := func() string {
+				var got []string
+				for _, ev := range machineStatus(t, m).DaemonEvents {
+					if strings.HasPrefix(ev.Reason, "previous run") {
+						got = append(got, ev.Reason)
+					}
+				}
+				return strings.Join(got, "\n")
+			}
+			// Until the control pipe is taken, that run can still be going.
+			if got := previous(); got != tc.crash {
+				t.Fatalf("events %q before the control pipe, want %q", got, tc.crash)
+			}
+			if !tc.userScope {
+				m.ReportUnclosedRun()
+			}
+			if got := previous(); got != tc.want {
+				t.Fatalf("events %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

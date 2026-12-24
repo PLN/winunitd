@@ -515,20 +515,22 @@ func (m *Manager) endInvocation(owner runtimeIdentity, accept func(runtimeIdenti
 	defer cancelStop()
 	helperErr := m.cooperativeStop(stopCtx, owner, u, proc, effect.stopEligible)
 	stopErr := m.stopProcessContext(stopCtx, proc, stopTimeout(u))
+	m.sawExit(name, proc)
 	if stopErr == nil && proc != nil && proc.Alive() {
 		stopErr = fmt.Errorf("process remains alive after %s cleanup", effect.cause)
 	}
 	notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
 	cancelStop() // the budget is for the cleanup, not for the restart wait below
 	faults := faultDetail(launchFault{"ExecStop", helperErr}, launchFault{effect.cause + " cleanup", stopErr}, launchFault{"notification cleanup", notifyErr})
-	if !m.applyWatchdogCleanup(watchdogCleanup{effect: effect, err: stopErr, faults: faults}) {
-		return
+	clean := m.applyWatchdogCleanup(watchdogCleanup{effect: effect, err: stopErr, faults: faults})
+	var work *acceptedRecovery
+	if clean && u != nil && u.Service != nil && core.ShouldRestart(u.Service.Restart, effect.kind) {
+		// Reserved before the gate is released, as after an ordinary exit.
+		work = m.acceptRecovery(recoveryRequest{owner: owner, delay: restartDelay(u.Service)})
 	}
-	if u == nil || u.Service == nil || !core.ShouldRestart(u.Service.Restart, effect.kind) {
-		return
+	if work == nil {
+		m.settleHistory(owner)
 	}
-	// Reserved before the gate is released, as after an ordinary exit.
-	work := m.acceptRecovery(recoveryRequest{owner: owner, delay: restartDelay(u.Service)})
 	release()
 	if work != nil {
 		m.runRecovery(work)

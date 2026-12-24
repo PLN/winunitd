@@ -50,6 +50,7 @@ func (m *Manager) observeLaunch(name string, planned *plannedStart, recovery boo
 	m.mu.Unlock()
 	if inspect && observation.process != nil {
 		observation.alive = observation.process.Alive()
+		m.sawExit(name, observation.process)
 	}
 	// Also with a cleanup pending: it can end before admission looks at it.
 	if !closed && definition != nil && definition.RequiresInteractiveSession {
@@ -78,6 +79,7 @@ func (m *Manager) performLaunch(effect *launchEffect) launchResult {
 		if cleanupErr == nil && evicted.Alive() {
 			cleanupErr = fmt.Errorf("process remains alive after previous invocation cleanup")
 		}
+		m.sawExit(name, evicted)
 		stillOwned := m.applyPreviousCleanup(effect, cleanupErr)
 		if cleanupErr != nil {
 			return reportLaunch(fmt.Errorf("previous invocation cleanup: %w", cleanupErr))
@@ -194,6 +196,7 @@ func (m *Manager) launchProcess(effect *launchEffect) launchResult {
 		m.beginSessionLaunch(effect)
 	}
 	proc, err := m.launch.Start(ctx, spec)
+	created := m.now()
 	pid := 0
 	if proc != nil {
 		pid = proc.PID()
@@ -206,7 +209,8 @@ func (m *Manager) launchProcess(effect *launchEffect) launchResult {
 			// The launcher could not finish cleanup after process creation.
 			// This operation retains the record, and the unit lock excludes a
 			// replacement. Preserve ownership even if stop/close overtook it.
-			m.retainLaunchFailure(effect, proc, pid)
+			m.retainLaunchFailure(effect, proc, pid, created)
+			m.sawExit(name, proc)
 			m.attachMainCapture(effect, proc, inv)
 		}
 		result := reportLaunch(err, launchFault{"notification cleanup", m.closeNotify(name)})
@@ -225,7 +229,7 @@ func (m *Manager) launchProcess(effect *launchEffect) launchResult {
 		nrt.SetMain(proc.PID(), proc.Job())
 	}
 	m.attachMainCapture(effect, proc, inv)
-	if !m.adoptProcess(effect, proc, pid) {
+	if !m.adoptProcess(effect, proc, pid, created) {
 		if spec.UserSession {
 			m.endSessionLaunch(effect)
 		}
@@ -260,6 +264,7 @@ func (m *Manager) waitOneshot(effect *launchEffect, proc runtime.Process) launch
 	name, u, svc := effect.owner.name, effect.unit, effect.unit.Service
 	waitCtx, cancel := m.clockTimeout(effect.ctx, svc.TimeoutStartSec)
 	err := proc.Wait(waitCtx)
+	m.sawExit(name, proc)
 	if err == nil && jobLimitHit(proc) {
 		err = errors.New(core.ReasonResourceLimit)
 	}
@@ -310,7 +315,9 @@ func (m *Manager) waitOneshot(effect *launchEffect, proc runtime.Process) launch
 // failure is published after this, by the same decision as every other outcome.
 func (m *Manager) abandonLaunch(effect *launchEffect, proc runtime.Process, cause error) launchResult {
 	m.acceptLaunchCleanup(effect, proc)
+	m.sawExit(effect.owner.name, proc)
 	stopErr := m.stopProcess(proc, stopTimeout(effect.unit))
+	m.sawExit(effect.owner.name, proc)
 	if stopErr == nil && proc.Alive() {
 		stopErr = fmt.Errorf("process remains alive after start cleanup")
 	}
@@ -360,7 +367,9 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	// Wait for the main process or a Job Object MemoryMax=/ProcessLimit=
 	// hit; then tear down the unit job so leftover children die. Restart
 	// CreateProcess into a new per-unit job.
-	err, limitHit := waitProcOrLimit(proc)
+	cancelLoopEnd := m.watchLoopEnd(name, proc)
+	err, limitHit := waitProcOrLimit(proc, func() { m.sawExit(name, proc) })
+	cancelLoopEnd()
 	unlock := m.ops.lock(name)
 	released := false
 	release := func() {
@@ -382,6 +391,7 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	defer cancelStop()
 	helperErr := m.cooperativeStop(stopCtx, effect.owner, u, proc, effect.stopEligible)
 	cleanupErr := m.stopProcessContext(stopCtx, proc, stopTimeout(u))
+	m.sawExit(name, proc)
 	if cleanupErr == nil && proc.Alive() {
 		cleanupErr = fmt.Errorf("process remains alive after exit cleanup")
 	}
@@ -403,12 +413,18 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	}
 }
 
-func waitProcOrLimit(proc runtime.Process) (error, bool) {
+// waitProcOrLimit also reports whether the exit is that of a limit, which Windows
+// can tell a moment later. exited is called at once when the process has ended.
+func waitProcOrLimit(proc runtime.Process, exited func()) (error, bool) {
 	if proc == nil {
 		return nil, false
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- proc.Wait(context.Background()) }()
+	go func() {
+		err := proc.Wait(context.Background())
+		exited()
+		errCh <- err
+	}()
 	var limitC <-chan struct{}
 	if job := proc.Job(); job != nil {
 		limitC = job.ResourceLimitC()

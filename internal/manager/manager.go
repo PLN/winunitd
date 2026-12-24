@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type Manager struct {
 	launch               runtime.Launcher
 	journal              *journal.Store
 	daemonLog            *journal.DaemonLog
+	reloadSeq            uint64 // the last daemon-log record before the last accepted reload
 	engine               *timers.Engine
 	mu                   sync.Mutex
 	configMu             sync.Mutex    // serializes reload/enable/disable I/O and acceptance
@@ -244,6 +246,19 @@ func (m *Manager) RecordDaemonEvent(ev journal.DaemonEvent) {
 		return
 	}
 	m.daemonLog.Record(ev)
+}
+
+// ReportUnclosedRun records that the previous run ended without a close record,
+// unless its crash is known. Call it once this process has the control pipe:
+// before that, the run without a close record can be one that is still going.
+// It is not for a user manager, which the system manager ends without one.
+func (m *Manager) ReportUnclosedRun() {
+	if m.cfg.PreviousCrash == "" && m.daemonLog.Unclosed() {
+		m.RecordDaemonEvent(journal.DaemonEvent{
+			Code:   journal.DaemonEventStopFailed,
+			Reason: "previous run ended without closing (killed, power loss, or no trace could be written)",
+		})
+	}
 }
 
 // closeDaemonLog joins the writer after native cleanup. The wait is capped so
@@ -589,11 +604,7 @@ func (m *Manager) overlayDaemonLog(ms *protocol.MachineStatus) {
 	ms.DaemonLogDroppedBytes = stats.DroppedBytes
 	ms.DaemonLogErrors = stats.Errors
 	ms.DaemonLogLastError = stats.LastError
-	if len(stats.Events) == 0 {
-		return
-	}
-	ms.DaemonEvents = make([]protocol.DaemonEvent, 0, len(stats.Events))
-	for _, ev := range stats.Events {
+	for _, ev := range m.currentDaemonEvents(stats.Events) {
 		ms.DaemonEvents = append(ms.DaemonEvents, protocol.DaemonEvent{
 			Timestamp: ev.Timestamp, Code: ev.Code, Unit: ev.Unit,
 			InvocationID: ev.InvocationID, OperationID: ev.OperationID,
@@ -604,6 +615,31 @@ func (m *Manager) overlayDaemonLog(ms *protocol.MachineStatus) {
 			StartLimitRemaining: ev.StartLimitRemaining,
 		})
 	}
+}
+
+// currentDaemonEvents leaves out what no longer matters: events from before the
+// previous run, configuration warnings from before the last accepted reload, and
+// a start limit that the unit has since got past. A warning that still applies
+// is also a configuration issue in the status.
+func (m *Manager) currentDaemonEvents(events []journal.DaemonEventView) []journal.DaemonEventView {
+	for i := len(events) - 1; i > 0; i-- {
+		if events[i].Seq == 0 && events[i].Code == journal.DaemonEventOpen {
+			events = events[i:]
+			break
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(events, func(ev journal.DaemonEventView) bool {
+		switch ev.Code {
+		case journal.DaemonEventConfigurationWarning:
+			return m.reloadSeq != 0 && ev.Seq <= m.reloadSeq
+		case journal.DaemonEventStartLimit:
+			rt := m.units[ev.Unit]
+			return rt != nil && rt.startedSeq != 0 && ev.Seq <= rt.startedSeq
+		}
+		return false
+	})
 }
 
 func (m *Manager) machineLocked() *protocol.MachineStatus {
@@ -696,6 +732,7 @@ func (m *Manager) unitStatusLocked(name string) protocol.UnitStatus {
 		if rt.invocation != "" {
 			st.InvocationID = rt.invocation
 		}
+		rt.history.status(&st)
 		if rt.err != "" {
 			st.Error = rt.err
 			if r := core.StatusReason(rt.err); r != "" {

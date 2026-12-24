@@ -46,6 +46,10 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 	defer finish()
 	first := !m.loadAttempted
 	m.loadAttempted = true
+	if first && m.cfg.PreviousCrash != "" {
+		// After the warnings of this load, which could push it out of the status.
+		defer m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventStopFailed, Reason: m.cfg.PreviousCrash})
+	}
 	reject := func(err error) (*protocol.DaemonReloadResult, error) {
 		m.rejectConfig(err.Error())
 		return nil, protocol.ErrFailed(err.Error())
@@ -149,10 +153,11 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		}
 		dropped := m.replaceLocked(loaded, g, links)
 		m.bootGraph, m.skipped, m.unusable, m.idle, m.configError = boot, skipped, unusable, idle, ""
+		m.reloadSeq = m.daemonLog.Seq()
 		issues := m.configIssuesLocked()
 		result.ConfigRevision = m.configRevision
 		m.mu.Unlock()
-		m.recordConfigIssues(issues, skipped, known)
+		m.recordConfigIssues(issues, known)
 		var cleanupErr error
 		for _, td := range dropped {
 			if err := td.closeBlocking(); err != nil {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -316,7 +317,8 @@ func runManagerPressureScenario(t *testing.T, combined, nativeDisk bool) pressur
 	}
 	wait(func() bool { return store.PressureTestQueue().ByUnit[quiet] != 0 })
 	queue := store.PressureTestQueue()
-	if queue.Bytes > 16<<20 || queue.Records > 16384 || queue.Groups > 6 {
+	// One group for each service, and one for the lines of the manager itself.
+	if queue.Bytes > 16<<20 || queue.Records > 16384 || queue.Groups > len(names)+1 {
 		t.Fatalf("queue bounds: %+v", queue)
 	}
 	for _, bytes := range queue.ByUnit {
@@ -380,8 +382,15 @@ func runManagerPressureScenario(t *testing.T, combined, nativeDisk bool) pressur
 	if operational != nil {
 		operational.verifyRecovery(t, store, m, wait)
 	}
-	logs, err := m.Logs(protocol.LogsParams{Unit: quiet})
-	if nativeDisk && err == nil && len(logs.Entries) == 0 {
+	quietOutput := func() ([]protocol.LogEntry, error) {
+		logs, err := m.Logs(protocol.LogsParams{Unit: quiet})
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(logs.Entries, func(e protocol.LogEntry) bool { return e.Stream == "daemon" }), nil
+	}
+	output, err := quietOutput()
+	if nativeDisk && err == nil && len(output) == 0 {
 		if store.CaptureStats(quiet).DroppedRecords == 0 || store.CaptureStats(quiet).StorageErrors == 0 {
 			t.Fatal("native disk-full loss was not reported for quiet output")
 		}
@@ -389,15 +398,15 @@ func runManagerPressureScenario(t *testing.T, combined, nativeDisk bool) pressur
 			t.Fatal(err)
 		}
 		wait(func() bool {
-			logs, err = m.Logs(protocol.LogsParams{Unit: quiet})
-			return err == nil && len(logs.Entries) == 1
+			output, err = quietOutput()
+			return err == nil && len(output) == 1
 		})
 		if _, err := m.Stop(quiet); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err != nil || len(logs.Entries) != 1 || logs.Entries[0].Message != "quiet manager pressure" {
-		t.Fatalf("quiet output after recovery: %+v, %v", logs, err)
+	if err != nil || len(output) != 1 || output[0].Message != "quiet manager pressure" {
+		t.Fatalf("quiet output after recovery: %+v, %v", output, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

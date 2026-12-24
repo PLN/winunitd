@@ -61,6 +61,9 @@ type Config struct {
 	// Windows-visible channel for the same allowlisted events. Nil skips it.
 	// The function must not wait or record another daemon event.
 	DaemonEventEmit func(journal.DaemonEventView)
+	// PreviousCrash is how the previous run of this manager crashed, from
+	// journal.ArmCrashFile. The first load records it as a daemon event.
+	PreviousCrash string
 	// Daemon is the M4 daemon Job Object. Unit processes nest under it.
 	Daemon *runtime.DaemonJob
 	// Clock drives the timer scheduler and manager waits for RestartSec,

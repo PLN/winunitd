@@ -32,14 +32,21 @@ func (s *heldProbeSCM) Query(name string) (runtime.SCMStatus, error) {
 	return s.fakeSCM.Query(name)
 }
 
-func driveNativeUntil(t *testing.T, clock *timers.Fake, done func() bool) {
+// driveNativeUntil lets time pass for the probes, but not for a bound stop: its
+// limit would run out before a slow disk has taken the last output.
+func driveNativeUntil(t *testing.T, m *Manager, clock *timers.Fake, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for !done() {
 		if time.Now().After(deadline) {
 			t.Fatal("native observation did not converge")
 		}
-		clock.Advance(time.Second)
+		m.mu.Lock()
+		stopping := m.boundStopsDone != nil
+		m.mu.Unlock()
+		if !stopping {
+			clock.Advance(time.Second)
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
@@ -76,7 +83,7 @@ func TestNativeStopStopsBoundDependentWithRetainedPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			disappear()
-			driveNativeUntil(t, clock, func() bool {
+			driveNativeUntil(t, m, clock, func() bool {
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				return m.units["peer.service"].state == core.Inactive && m.units["bound.service"].state == core.Inactive && m.boundStopsDone == nil
@@ -107,7 +114,7 @@ func TestDelayedNativeProbeCannotStopReplacement(t *testing.T) {
 	if _, err := m.Start(context.Background(), "bound"); err != nil {
 		t.Fatal(err)
 	}
-	driveNativeUntil(t, clock, func() bool { return scm.calls.Load() == 1 })
+	driveNativeUntil(t, m, clock, func() bool { return scm.calls.Load() == 1 })
 	if _, err := m.Stop("peer"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +152,7 @@ func TestNativeProbeCapacityAndCloseRetainBlockedQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	driveNativeUntil(t, clock, func() bool { return scm.calls.Load() == maxNativeProbes })
+	driveNativeUntil(t, m, clock, func() bool { return scm.calls.Load() == maxNativeProbes })
 	clock.Advance(time.Hour)
 	snapshot, err := m.Snapshot()
 	if err != nil || snapshot.Machine.NativeProbes != maxNativeProbes || scm.calls.Load() != maxNativeProbes {
@@ -185,7 +192,7 @@ func TestNativeProbeErrorIsUnknownAndBounded(t *testing.T) {
 	if _, err := m.Start(context.Background(), "bound"); err != nil {
 		t.Fatal(err)
 	}
-	driveNativeUntil(t, clock, func() bool { return scm.calls.Load() == 1 })
+	driveNativeUntil(t, m, clock, func() bool { return scm.calls.Load() == 1 })
 	close(scm.release)
 	waitCond(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.units["peer.service"].nativeProbeError != "" })
 	snapshot, err := m.Snapshot()
@@ -199,7 +206,7 @@ func TestNativeProbeErrorIsUnknownAndBounded(t *testing.T) {
 	assertState(t, m, "peer.service", core.Active)
 	assertState(t, m, "bound.service", core.Active)
 	scm.hold.Store(false)
-	driveNativeUntil(t, clock, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.units["peer.service"].nativeProbeError == "" })
+	driveNativeUntil(t, m, clock, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.units["peer.service"].nativeProbeError == "" })
 }
 
 func TestBlockedNativeProbeLeavesOtherProxiesProgressing(t *testing.T) {
@@ -217,9 +224,9 @@ func TestBlockedNativeProbeLeavesOtherProxiesProgressing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	driveNativeUntil(t, clock, func() bool { return scm.calls.Load() == 1 })
+	driveNativeUntil(t, m, clock, func() bool { return scm.calls.Load() == 1 })
 	scm.set("moving", runtime.SCMStopped, 0)
-	driveNativeUntil(t, clock, func() bool {
+	driveNativeUntil(t, m, clock, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return m.units["bound.service"].state == core.Inactive && m.boundStopsDone == nil
@@ -240,7 +247,7 @@ func TestNativeTaskInstancesPreventFalseDisappearance(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks.set("original", runtime.TaskReady, 1, 42)
-	driveNativeUntil(t, clock, func() bool {
+	driveNativeUntil(t, m, clock, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return !m.units["peer.service"].nativeNextProbe.IsZero() && len(m.nativeProbes) == 0
@@ -248,7 +255,7 @@ func TestNativeTaskInstancesPreventFalseDisappearance(t *testing.T) {
 	assertState(t, m, "peer.service", core.Active)
 	assertState(t, m, "bound.service", core.Active)
 	tasks.set("original", runtime.TaskDisabled, 0, 0)
-	driveNativeUntil(t, clock, func() bool {
+	driveNativeUntil(t, m, clock, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return m.units["bound.service"].state == core.Inactive && m.boundStopsDone == nil
@@ -268,7 +275,7 @@ func TestNativePausedPendingAndMissingSCMRetainDependents(t *testing.T) {
 				t.Fatal(err)
 			}
 			scm.set("peer", state, 42)
-			driveNativeUntil(t, clock, func() bool {
+			driveNativeUntil(t, m, clock, func() bool {
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				return !m.units["peer.service"].nativeNextProbe.IsZero() && len(m.nativeProbes) == 0
@@ -279,7 +286,7 @@ func TestNativePausedPendingAndMissingSCMRetainDependents(t *testing.T) {
 			delete(scm.svcs, "peer")
 			scm.mu.Unlock()
 			defer scm.set("peer", runtime.SCMStopped, 0)
-			driveNativeUntil(t, clock, func() bool {
+			driveNativeUntil(t, m, clock, func() bool {
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				return m.units["peer.service"].nativeProbeError != ""
@@ -287,7 +294,7 @@ func TestNativePausedPendingAndMissingSCMRetainDependents(t *testing.T) {
 			assertState(t, m, "peer.service", core.Active)
 			assertState(t, m, "bound.service", core.Active)
 			scm.set("peer", runtime.SCMStopped, 0)
-			driveNativeUntil(t, clock, func() bool {
+			driveNativeUntil(t, m, clock, func() bool {
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				return m.units["bound.service"].state == core.Inactive && m.boundStopsDone == nil

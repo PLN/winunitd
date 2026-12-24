@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,7 @@ func (p *operationalPressure) verifyRecovery(t *testing.T, store *journal.Store,
 		return true
 	})
 	entries, err := store.Read("pressure-0.service")
+	entries = slices.DeleteFunc(entries, func(e journal.Entry) bool { return e.Stream == "daemon" })
 	if err != nil || len(entries) < 2 || entries[0].Message != "before fault" {
 		t.Fatalf("partial disk-full write recovery: %d entries, %v", len(entries), err)
 	}

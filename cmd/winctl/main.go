@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -959,11 +960,30 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 			}
 		}
 		for _, ev := range m.DaemonEvents {
-			fmt.Fprintf(c.stdout, "  Daemon event: %s %s", ev.Code, ev.Unit)
-			if ev.InvocationID != "" {
-				fmt.Fprintf(c.stdout, " invocation=%s", ev.InvocationID)
+			line := strings.TrimSpace(localTime(ev.Timestamp) + " " + ev.Code)
+			if ev.Unit != "" {
+				line += " " + ev.Unit
 			}
-			fmt.Fprintln(c.stdout)
+			if ev.Reason != "" {
+				line += ": " + ev.Reason
+			}
+			if ev.InvocationID != "" {
+				line += " (invocation " + ev.InvocationID + ")"
+			}
+			fmt.Fprintf(c.stdout, "  Daemon event: %s\n", line)
+		}
+		if m.UserAdmissionError != "" {
+			fmt.Fprintf(c.stdout, "  UserAdmissionError: %s\n", m.UserAdmissionError)
+		}
+		for _, f := range m.UserSessionFailures {
+			who := fmt.Sprintf("session %d", f.SessionID)
+			if f.SID != "" {
+				who += " (" + f.SID + ")"
+			}
+			fmt.Fprintf(c.stdout, "  User manager not started: %s: %s: %s\n", who, f.Stage, f.Error)
+		}
+		if m.OmittedUserSessionFailures != 0 {
+			fmt.Fprintf(c.stdout, "  User manager not started: %d more sessions\n", m.OmittedUserSessionFailures)
 		}
 		if m.UserManagers > 0 || m.Lingering > 0 || m.LingerState != "" || m.UserNativeWork > 0 || len(m.UserRecovery) > 0 || len(m.UserInstances) > 0 {
 			fmt.Fprintf(c.stdout, "  Users:  %d managers\n", m.UserManagers)
@@ -1049,6 +1069,19 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		if u.MainPID != 0 {
 			fmt.Fprintf(c.stdout, "   Main PID: %d\n", u.MainPID)
 		}
+		if u.StartedAt != "" {
+			fmt.Fprintf(c.stdout, "    Started: %s\n", localTime(u.StartedAt))
+		}
+		if u.StartedAt != "" || u.Restarts != 0 {
+			fmt.Fprintf(c.stdout, "   Restarts: %d\n", u.Restarts)
+		}
+		if u.LastExitAt != "" {
+			exit := u.LastExitReason
+			if u.LastExitCode != nil && !tellsExit(exit, *u.LastExitCode) {
+				exit = strings.TrimPrefix(fmt.Sprintf("%s; exit status %d", exit, *u.LastExitCode), "; ")
+			}
+			fmt.Fprintf(c.stdout, "  Last exit: %s; %s\n", localTime(u.LastExitAt), exit)
+		}
 		if u.User != "" {
 			fmt.Fprintf(c.stdout, "       User: %s", u.User)
 			if u.UserSID != "" {
@@ -1105,6 +1138,15 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		if u.Last != "" {
 			fmt.Fprintf(c.stdout, "       Last: %s\n", u.Last)
 		}
+		if u.LogEvictedFiles != 0 {
+			fmt.Fprintf(c.stdout, "    Journal: %d old files, %d bytes removed (manager lifetime)\n", u.LogEvictedFiles, u.LogEvictedBytes)
+		}
+		if u.LogDroppedRecords != 0 || u.LogStorageErrors != 0 {
+			fmt.Fprintf(c.stdout, "    Journal: %d dropped records, %d dropped bytes, %d storage errors (manager lifetime)\n", u.LogDroppedRecords, u.LogDroppedBytes, u.LogStorageErrors)
+		}
+		if u.LogLastStorageError != "" {
+			fmt.Fprintf(c.stdout, "Journal error: %s\n", u.LogLastStorageError)
+		}
 		if u.WindowsCPUWeight != 0 {
 			fmt.Fprintf(c.stdout, "  WindowsCPUWeight: %d\n", u.WindowsCPUWeight)
 		}
@@ -1123,6 +1165,23 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		return 0
 	}
 	return 0
+}
+
+// tellsExit reports whether reason already has the exit code of the main
+// process, and not only one of its ExecStop= program.
+func tellsExit(reason string, code uint32) bool {
+	return slices.ContainsFunc(strings.Split(reason, "; "), func(part string) bool {
+		return !strings.HasPrefix(part, "ExecStop: ") && strings.HasSuffix(part, fmt.Sprintf("exit status %d", code))
+	})
+}
+
+// localTime shows a time from the manager in the time zone of the reader.
+func localTime(stamp string) string {
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return stamp
+	}
+	return t.Local().Format("2006-01-02 15:04:05")
 }
 
 func (c *cli) printListUnits(got *protocol.ListUnitsResult) int {

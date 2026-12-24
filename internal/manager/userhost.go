@@ -22,6 +22,7 @@ import (
 // linger record only when S4U is insufficient for outbound network creds.
 type UserHostConfig struct {
 	Admission      UserAdmission
+	AdmissionError error // why the policy file could not be loaded, for status
 	ProbeUserUnits func(*runtime.UserToken) (bool, error)
 	Exe            string
 	ExtraArgs      []string
@@ -54,6 +55,7 @@ type UserHost struct {
 	instanceSequence     uint64
 	admission            UserAdmission
 	admissionRevision    uint64
+	admissionError       string
 	closed               bool
 	ops                  unitOps
 	stops                stopSet
@@ -136,6 +138,7 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 	h := &UserHost{
 		hostID:              rand.Text(),
 		admission:           policy,
+		admissionError:      cutText(waitFailMessage(cfg.AdmissionError), maxAdmissionErrorBytes),
 		cfg:                 cfg,
 		bySID:               make(map[string]*userInstance),
 		sessions:            make(map[uint32]string),

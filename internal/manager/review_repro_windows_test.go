@@ -35,11 +35,12 @@ func TestWindowsOneshotNoNewlineFragments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(logs.Entries) != 3 || logs.More {
-				t.Fatalf("entries=%d more=%v", len(logs.Entries), logs.More)
+			output := programOutput(logs.Entries)
+			if len(output) != 3 || logs.More {
+				t.Fatalf("entries=%d more=%v", len(output), logs.More)
 			}
 			var text strings.Builder
-			for i, e := range logs.Entries {
+			for i, e := range output {
 				if e.Stream != stream || !e.Partial || e.Continuation != (i > 0) || len(e.Message) > journal.MaxCaptureFragment {
 					t.Fatalf("invalid fragment %d", i)
 				}
