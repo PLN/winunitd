@@ -483,9 +483,14 @@ Each attempt counts against `StartLimitBurst`. With `StartLimitBurst=0` a unit
 whose program path is wrong tries again every `RestartSec` without end. Stop the
 unit, or correct the file, reload and start it.
 
-Not retried are a start that a stop, removal or shutdown overtakes, a unit whose
-previous process could not be confirmed gone, a timer or watch that cannot be
-armed, and a unit that did not start because something it `Requires` failed.
+A new process starts only once the output of the previous one is in the journal.
+An attempt waits for that no longer than `TimeoutStopSec`, then fails with
+`journal finalization did not complete`, and the next one waits again.
+
+Not retried are a start that a stop, removal or shutdown overtakes, a setting
+that Windows refuses (reason `configuration`), a unit whose previous process
+could not be confirmed gone, a timer or watch that cannot be armed, and a unit
+that did not start because something it `Requires` failed.
 
 ## Startup readiness probes
 
