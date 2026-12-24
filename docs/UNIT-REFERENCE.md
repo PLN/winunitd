@@ -266,7 +266,7 @@ and `%NAME%` are not substituted.
 | Service: `ExecStop`, `ExecStopArg` | Optional single cooperative stop command; same executable/argument grammar as ExecStart |
 | Service: `User` | Format 2 system units of Type simple, oneshot and notify: the account the processes run as ([accounts](#accounts)); default LocalSystem |
 | Service: `UserLogon` | Beside `User=`: s4u (default) or session-or-s4u, the account's signed-in session first ([session logon](#session-logon)) |
-| Service: `Restart` | no (default), on-failure, always, on-watchdog |
+| Service: `Restart` | no (default), on-failure, always, on-watchdog; also covers a start that fails ([failed starts](#failed-starts)) |
 | Service: `RestartSec` | Recovery delay; default 100ms; setting 2s is a practical application default |
 | Service: `RestartBackoff` | Format 2: fixed (default) or exponential |
 | Service: `RestartMaxDelaySec` | Format 2: required positive finite cap for exponential backoff; at least RestartSec |
@@ -467,6 +467,25 @@ automatic recovery. The delay is the accepted total, not a live countdown.
 The snapshot copies both with the same invocation/configuration identity.
 Stop, removal and shutdown cancel accepted recovery; duplicate or stale results
 cannot replace its wait, increment the step or affect a replacement invocation.
+An explicit start during the wait replaces it and starts the unit at once.
+
+### Failed starts
+
+A start that fails counts as a failed exit: `Restart=on-failure` and `always`
+try again after `RestartSec`. That holds for the first start and for every
+automatic one, and covers a program or working directory that is missing or in
+use, an account that cannot be resolved or logged on, a notification pipe or
+output stream that is not available, readiness that does not arrive in time and
+a oneshot that exits with an error. `winctl start` still returns the error of
+its own attempt; the unit then shows `activating/auto-restart` with that reason.
+
+Each attempt counts against `StartLimitBurst`. With `StartLimitBurst=0` a unit
+whose program path is wrong tries again every `RestartSec` without end. Stop the
+unit, or correct the file, reload and start it.
+
+Not retried are a start that a stop, removal or shutdown overtakes, a unit whose
+previous process could not be confirmed gone, a timer or watch that cannot be
+armed, and a unit that did not start because something it `Requires` failed.
 
 ## Startup readiness probes
 

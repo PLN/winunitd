@@ -104,7 +104,8 @@ Unit status and list-units responses add optional `subState` and
 `Termination: unconfirmed; retry stop` while owned cleanup is pending or failed,
 even when there is no error string yet. A successful stop clears uncertainty.
 The phase belongs to manager lifecycle; a native proxy's ActiveState is a separate
-external observation. Missing fields from an older daemon remain supported.
+external observation, except while the proxy starts or waits for its next try:
+it is `activating` then. Missing fields from an older daemon remain supported.
 These fields do not claim immutable aggregate snapshots or new health semantics.
 A system unit with `User=` also reports `user`, the account of the definition
 that owns its invocation, and `userSid`, the SID that invocation resolved;
@@ -244,7 +245,14 @@ Path vs unit name: a name with no `/`, `\`, or drive prefix is always a unit nam
 
 `Restart=` supports `no` / `always` / `on-failure` / `on-watchdog`.
 
-`[Unit]` `StartLimitIntervalSec=` / `StartLimitBurst=` default to 10s / 5. `StartLimitBurst=0` is unlimited. Burst starts inside the interval fail with reason `start-limit`. Timer/watch activations and automatic recovery share this budget; a redundant activation of an already-running process does not consume another start. Explicit `winctl start` resets the limit.
+`[Unit]` `StartLimitIntervalSec=` / `StartLimitBurst=` default to 10s / 5. `StartLimitBurst=0` is unlimited. Burst starts inside the interval fail with reason `start-limit`, and the error text adds why the last attempt failed: `start-limit: exit status 3`. Timer/watch activations and automatic recovery share this budget; a redundant activation of an already-running process does not consume another start. Explicit `winctl start` resets the limit.
+
+A start in progress shows `activating/start`. A start that fails is retried
+under the same policy as a failed exit; while the unit waits it shows
+`activating/auto-restart` with the reason of the last failure. The error of an
+exit starts with the exit code, followed by any problem with `ExecStop` or the
+cleanup: `exit status 42; ExecStop: ...`. See
+[failed starts](UNIT-REFERENCE.md#failed-starts).
 
 Format 2 adds capped exponential recovery with `RestartBackoff=` and
 `RestartMaxDelaySec=`; see [recovery delay and backoff](UNIT-REFERENCE.md#recovery-delay-and-backoff).

@@ -115,13 +115,12 @@ managers retain outer-job membership. Unit and user-manager jobs prohibit
 breakaway, so the broker exception does not relax workload containment.
 
 Lifecycle states remain inactive, activating, active, deactivating, and failed, with explicit substates and termination uncertainty.
-The existing beta manager uses `step` for process lifecycle events and a separate,
-identity-checked `publishStartOutcome` for explicit member results, including
-non-process starts and never-launched rejections. Publication produces active/running,
-inactive/no-substate, or failed/no-substate; an already failed watchdog retains its
-watchdog cause. The handler guards apply before publication, and transaction
-snapshots are never publication inputs. This is a documented transition adapter,
-not a second lifecycle authority. Health is separate: unknown, ready, degraded, or unhealthy. A process may be running while not ready. A successful oneshot normally becomes inactive with a successful last result; `RemainAfterExit=yes` explicitly retains active state.
+Every start, first or automatic and of every unit kind, passes one admission and
+one decision about its outcome, both under the unit's lock (`admitLaunchLocked`,
+`finishLaunchLocked`). The unit is `activating/start` between them, so no other
+transaction can take its new process for a leftover. The decision publishes the
+state, stops bound units and accepts recovery for a failed attempt; an attempt that
+was cancelled or replaced publishes nothing. Health is separate: unknown, ready, degraded, or unhealthy. A process may be running while not ready. A successful oneshot normally becomes inactive with a successful last result; `RemainAfterExit=yes` explicitly retains active state.
 
 Stop uses a deadline shared across the operation's phases:
 
