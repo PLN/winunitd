@@ -8,7 +8,7 @@ Aligned September 5, 2026 with [ROADMAP.md](../ROADMAP.md), [Design v2](../DESIG
 
 ## Delivery decision
 
-Build a **machine-wide, x64 MSI** that installs the three binaries and one LocalSystem Windows service. The system service launches managers in users' own security contexts. Task Scheduler is a migration source, not a dependency of the installed product.
+Build a **machine-wide, x64 MSI** that installs the four binaries and one LocalSystem Windows service. The system service launches managers in users' own security contexts. Task Scheduler is a migration source, not a dependency of the installed product.
 
 Use the maintained WiX Toolset with a pinned SDK/tool version and extensions. First milestone selects and records the exact supported release and its build dependencies. WiX documents an Open Source Maintenance Fee for revenue-generating use of its releases; record the applicable terms before adopting the build tooling. No tool subscription or signing service is purchased as part of this plan. See [WiX lifecycle and terms](https://docs.firegiant.com/wix/).
 
@@ -19,7 +19,7 @@ Initial qualification targets: Windows 11 Enterprise and Enterprise LTSC x64, an
 | Item | First-release behavior |
 | --- | --- |
 | Product | WinUnit Manager; project publisher metadata to be finalized before release; MIT license and dependency notices |
-| Binaries | `ProgramFiles64Folder\winunitd\bin\`: `winunitd.exe`, `winctl.exe`, `winunit-notify.exe` |
+| Binaries | `ProgramFiles64Folder\winunitd\bin\`: `winunitd.exe`, `winunitd-helper.exe`, `winctl.exe`, `winunit-notify.exe` |
 | Documentation | Installed license, quick start, example units in a documentation directory; examples are not enabled |
 | Machine data | `CommonAppDataFolder\winunitd\`: `units`, `enabled`, `journal`, `runtime`, `linger`, plus daemon diagnostics |
 | User data | `%LOCALAPPDATA%\winunitd\`, created by the user manager in the owning user's context |

@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/helper"
 	"golang.org/x/sys/windows"
 )
 
@@ -147,6 +149,25 @@ func TestSessionLogonLaunchFailureAfterSignOutIsAccountError(t *testing.T) {
 				t.Fatalf("error lacks the sign-out reason: %v", err)
 			}
 		})
+	}
+}
+
+// Without the helper program beside the executable a User= unit cannot start.
+// That is an account failure naming the file, before anything logs on.
+func TestMissingHelperIsAnAccountError(t *testing.T) {
+	standIn := findHelper
+	findHelper = installedHelper
+	t.Cleanup(func() { findHelper = standIn })
+	setup := processSetup{openAccount: func(AccountSessionSpec) (*AccountSession, error) {
+		t.Error("logged on without a helper program")
+		return nil, errors.New("unexpected logon")
+	}}
+	spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`}
+	_, err := (&winLauncher{}).createWithSetup(spec, OpenUnitJobWith, makeStdPipe, openNUL, setup)
+	var account *AccountError
+	want := filepath.Join(filepath.Dir(testAbs(t)), helper.Program)
+	if !errors.As(err, &account) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("start without %s: %v", want, err)
 	}
 }
 

@@ -409,8 +409,8 @@ For qualification, set `WINUNITD_NATIVE_NESTED_RESULTS` (a directory),
 `WINUNITD_NATIVE_NESTED_CASE_ROOT` to keep case directories. The admitted run
 manifest is the controller's reviewed list for one run: schema 1, the full
 clean source commit, and the SHA-256 of every executable the run may use
-(`winunitd.exe`, `winctl.exe`, `nested-job.exe` and the test binaries), taken
-from the build manifests of that clean build (see BUILDING.md). Each
+(`winunitd.exe`, `winunitd-helper.exe`, `winctl.exe`, `nested-job.exe` and the
+test binaries), taken from the build manifests of that clean build (see BUILDING.md). Each
 scenario writes one result record bound to that manifest's hash and source,
 the hash of the executable that wrote it, the matrix, the processor count,
 its token context and whether its cleanup was confirmed. A run without the

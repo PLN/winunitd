@@ -59,6 +59,7 @@ type payloadFile struct {
 
 var installerPayload = []payloadFile{
 	{name: "winunitd.exe", executable: true, release: true},
+	{name: "winunitd-helper.exe", executable: true},
 	{name: "winctl.exe", executable: true, release: true},
 	{name: "winunit-notify.exe", executable: true},
 	{name: "THIRD-PARTY-NOTICES.txt"},

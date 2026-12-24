@@ -113,6 +113,7 @@ function Get-MsiProperty([string]$Path, [string]$Name) {
 
 function Get-ProductExe { Join-Path $env:ProgramFiles 'winunitd\bin\winunitd.exe' }
 function Get-Winctl { Join-Path $env:ProgramFiles 'winunitd\bin\winctl.exe' }
+function Get-HelperExe { Join-Path $env:ProgramFiles 'winunitd\bin\winunitd-helper.exe' }
 function Get-DataRoot { Join-Path $env:ProgramData 'winunitd' }
 function Get-BetaExe { Join-Path $env:ProgramFiles 'winunitd\winunitd.exe' }
 
@@ -223,7 +224,7 @@ function Get-EventSourceState {
 function Test-Layout {
 	$root = Join-Path $env:ProgramFiles 'winunitd'
 	$bin = Join-Path $root 'bin'
-	foreach ($name in @('winunitd.exe', 'winctl.exe', 'winunit-notify.exe')) {
+	foreach ($name in @('winunitd.exe', 'winunitd-helper.exe', 'winctl.exe', 'winunit-notify.exe')) {
 		if (-not (Test-Path -LiteralPath (Join-Path $bin $name))) { return $false }
 	}
 	$doc = Join-Path $root 'doc'
@@ -261,7 +262,7 @@ function Get-ServiceIdentityNote {
 function Get-PayloadHashes {
 	$bin = Join-Path $env:ProgramFiles 'winunitd\bin'
 	$hashes = [ordered]@{}
-	foreach ($name in @('winunitd.exe', 'winctl.exe', 'winunit-notify.exe')) {
+	foreach ($name in @('winunitd.exe', 'winunitd-helper.exe', 'winctl.exe', 'winunit-notify.exe')) {
 		$path = Join-Path $bin $name
 		if (Test-Path -LiteralPath $path) {
 			$hashes[$name] = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
@@ -1245,6 +1246,7 @@ function Invoke-RollbackUpgrade {
 	if (-not (Start-Winunitd)) { return New-CaseResult 'failed' 'service is not running' $older.ExitCode $older.Log $older.Reboot $before (Get-ServiceState) $null }
 	if (-not (Set-DelayedStart $true)) { return New-CaseResult 'failed' 'could not set delayed start' $null '' $false (Get-ServiceState) (Get-ServiceState) $null }
 	$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ProductExe)).Hash.ToLowerInvariant()
+	$helperBefore = Test-Path -LiteralPath (Get-HelperExe)
 	$serviceBefore = Get-ServiceState
 	try {
 		$run = Invoke-Msiexec -LogName 'rollback-upgrade' -Quiet -TestFail -TimeoutSec 600 -Words @('/i', (ConvertTo-MsiArg $MsiPath))
@@ -1252,6 +1254,7 @@ function Invoke-RollbackUpgrade {
 		if ($run.Reboot) { $note = 'reboot started' }
 		elseif ($run.ExitCode -ne 1603) { $note = 'unexpected exit' }
 		elseif ((Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ProductExe)).Hash.ToLowerInvariant() -ne $hash) { $note = 'payload hash changed' }
+		elseif ((Test-Path -LiteralPath (Get-HelperExe)) -ne $helperBefore) { $note = 'added payload was not rolled back' }
 		elseif (-not (Get-DelayedStart)) { $note = 'service configuration was not restored' }
 		elseif ((Get-ServiceState) -ne $serviceBefore) { $note = 'service state was not restored' }
 		return New-CaseResult $(if ($note) { 'failed' } else { 'passed' }) $note $run.ExitCode $run.Log $run.Reboot $serviceBefore (Get-ServiceState) $null
