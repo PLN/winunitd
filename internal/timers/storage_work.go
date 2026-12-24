@@ -31,6 +31,9 @@ func (e *Engine) loadPending() {
 			continue
 		}
 		rt, err := e.store.LoadChecked(name)
+		if err == nil {
+			err = e.recordFirstArm(next, &rt)
+		}
 		message := ""
 		if err != nil {
 			message = err.Error()
@@ -42,6 +45,7 @@ func (e *Engine) loadPending() {
 				next.storageError = message
 			} else {
 				rt.LastUnitActive = next.rt.LastUnitActive
+				e.resumeBoot(next.spec, &rt)
 				next.rt = rt
 				next.storageError = ""
 				if rt.Activation.Result == "pending" {
@@ -57,6 +61,34 @@ func (e *Engine) loadPending() {
 		}
 		e.mu.Unlock()
 		e.storageIO.Unlock()
+	}
+}
+
+// recordFirstArm keeps when a persistent calendar timer without a run was first
+// armed, so that a first time missed while the machine was off is caught up. A
+// pending activation is a run already, and can still be refused as it is.
+func (e *Engine) recordFirstArm(a *armed, rt *Runtime) error {
+	e.mu.Lock()
+	spec := a.spec
+	current := e.running && e.armed[spec.Name] == a && a.loading
+	e.mu.Unlock()
+	if !current || !spec.Persistent || len(spec.OnCalendar) == 0 ||
+		!lastRun(*rt).IsZero() || !rt.ArmedAt.IsZero() || rt.Activation.Result == "pending" {
+		return nil
+	}
+	rt.ArmedAt = e.clk.now()
+	return e.store.Save(spec.Name, *rt)
+}
+
+// resumeBoot continues where a previous manager of this Windows boot stopped.
+func (e *Engine) resumeBoot(spec Spec, rt *Runtime) {
+	if rt.Boot.ID == 0 || rt.Boot.ID != e.clk.BootID || rt.Boot.Unit != spec.Unit {
+		rt.Boot = BootRecord{}
+		return
+	}
+	rt.FiredBoot = rt.Boot.Delivered
+	if spec.OnUnitActiveSecSet && rt.LastUnitActive.IsZero() {
+		rt.LastUnitActive = rt.Boot.Active
 	}
 }
 

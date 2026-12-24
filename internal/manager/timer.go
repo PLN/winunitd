@@ -40,6 +40,7 @@ func (m *Manager) onTimerElapsed(event timers.Fire) {
 			m.engine.Retry(event)
 			return
 		}
+		m.noteActivation(event, err)
 		m.engine.RecordResult(event, err == nil)
 	}
 }

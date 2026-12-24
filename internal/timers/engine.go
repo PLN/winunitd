@@ -89,7 +89,7 @@ func NewEngine(clk Clock, store *Store, fire FireFunc) *Engine {
 		clk.Now = time.Now
 	}
 	if clk.SinceBoot == nil {
-		clk.SinceBoot = platformSinceBoot
+		clk.SinceBoot, clk.BootID = platformSinceBoot, platformBootID()
 	}
 	if clk.Startup.IsZero() {
 		clk.Startup = clk.Now()
@@ -343,8 +343,8 @@ func (e *Engine) consumeLocked(due dueTimer, actual time.Time) {
 	if a.retry != nil {
 		event = a.retry.event
 		a.retry = nil
+		consumeRun(a.spec, &a.rt, e.clk, actual)
 		if event.ActivationID != "" {
-			a.rt.LastActual = actual
 			a.rt.Activation.Actual = actual
 		}
 	} else {
@@ -523,7 +523,11 @@ func (e *Engine) Arm(spec Spec) uint64 {
 		a.token = e.nextArm
 		a.firing = false
 		a.retry = nil
+		if a.spec.Unit != spec.Unit {
+			a.rt.LastUnitActive = time.Time{} // of the previous target
+		}
 		a.spec = spec
+		a.noteUnitActiveAt()
 		if a.storageError != "" || a.rt.Activation.Result == "pending" {
 			a.storageError = ""
 			a.loading = true
@@ -538,6 +542,7 @@ func (e *Engine) Arm(spec Spec) uint64 {
 		return a.token
 	}
 	a := &armed{spec: spec, token: e.nextArm}
+	a.noteUnitActiveAt()
 	e.armed[spec.Name] = a
 	if e.store != nil && (e.store.dir != "" || e.store.load != nil) {
 		a.loading = true
@@ -550,6 +555,12 @@ func (e *Engine) Arm(spec Spec) uint64 {
 	e.rescheduleLocked(a)
 	e.kickLocked()
 	return a.token
+}
+
+func (a *armed) noteUnitActiveAt() {
+	if at := a.spec.UnitActiveAt; a.spec.OnUnitActiveSecSet && at.After(a.rt.LastUnitActive) {
+		a.rt.LastUnitActive = at
+	}
 }
 
 // Disarm stops a timer. Persistent last-run times stay on disk.
@@ -639,6 +650,9 @@ func (e *Engine) RecordResult(event Fire, success bool) {
 	}
 	if success {
 		rt.LastSuccess = e.clk.now()
+		if e.clk.BootID != 0 {
+			rt.Boot = BootRecord{ID: e.clk.BootID, Unit: event.Unit, Delivered: rt.FiredBoot, Active: rt.LastUnitActive}
+		}
 	}
 	e.storageWork.Add(1)
 	e.mu.Unlock()
@@ -647,6 +661,7 @@ func (e *Engine) RecordResult(event Fire, success bool) {
 		e.mu.Lock()
 		if e.running && e.armed[name] == a && a.token == event.Token && (event.ActivationID == "" || a.rt.Activation.ID == event.ActivationID) {
 			a.rt.LastSuccess = rt.LastSuccess
+			a.rt.Boot = rt.Boot
 			a.rt.Activation = rt.Activation
 			a.retry = nil
 		}

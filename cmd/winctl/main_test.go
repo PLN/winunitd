@@ -334,7 +334,35 @@ ExecStart=C:\Tools\foo.exe
 		}
 	})
 
+	t.Run("timer target", func(t *testing.T) {
+		for _, tc := range []struct {
+			target, missing string
+			user            bool
+		}{
+			{"foo.service", "missing unit foo.service", false},
+			{"ok.service", "", false},
+			{"default.target", "", false},
+			{"defualt.target", "missing unit defualt.target", false},
+			{"graphical-session.target", "missing unit graphical-session.target", false},
+			{"graphical-session.target", "", true},
+		} {
+			path := filepath.Join(dir, "target.timer")
+			if err := os.WriteFile(path, []byte("[Timer]\nOnCalendar=daily\nUnit="+tc.target+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, errb bytes.Buffer
+			code := runVerify([]string{path}, tc.user, &out, &errb)
+			if (code == 0) != (tc.missing == "") || !strings.Contains(errb.String(), tc.missing) {
+				t.Errorf("%s, user=%t: exit %d stderr=%s", tc.target, tc.user, code, errb.String())
+			}
+		}
+	})
+
 	t.Run("timer implicit unit", func(t *testing.T) {
+		// foo.service is needed beside it
+		if err := os.WriteFile(filepath.Join(dir, "foo.service"), []byte("[Service]\nExecStart=C:\\Tools\\foo.exe\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		var out, errb bytes.Buffer
 		code := run([]string{"verify", timer}, &out, &errb)
 		if code != 0 {
@@ -1900,5 +1928,17 @@ func TestPrintStatusTellsWhatHappened(t *testing.T) {
 		if strings.Contains(old, unwanted) {
 			t.Errorf("status of an older manager has %q:\n%s", unwanted, old)
 		}
+	}
+}
+
+func TestPrintFailedTimerActivation(t *testing.T) {
+	const at, reason = "2026-12-24T10:00:00Z", "unit \"work.service\" not found"
+	var out bytes.Buffer
+	c := &cli{stdout: &out}
+	c.printStatus(&protocol.StatusResult{Unit: &protocol.UnitStatus{Name: "work.timer", ActiveState: "active", TimerLastFailure: reason, TimerLastFailureAt: at}})
+	c.printListTimers(&protocol.ListTimersResult{Timers: []protocol.TimerStatus{{Name: "work.timer", ActiveState: "active", TimerLastFailure: reason, TimerLastFailureAt: at}}})
+	want := "ast activation failed: " + localTime(at) + "; " + reason + "\n"
+	if got := out.String(); !strings.Contains(got, "\nL"+want) || !strings.Contains(got, "\n  l"+want) {
+		t.Fatalf("output:\n%s", got)
 	}
 }
