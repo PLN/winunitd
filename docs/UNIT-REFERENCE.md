@@ -257,7 +257,7 @@ and `%NAME%` are not substituted.
 | Unit: `Description` | Display text; empty by default |
 | Unit: `FormatVersion` | 1 (default) or 2; selects the explicit policies above |
 | Unit: `Requires`, `Wants` | Pull dependencies into the start plan; Requires propagates start failure, Wants permits failure |
-| Unit: `After`, `Before` | Ordering only; does not pull in the named unit |
+| Unit: `After`, `Before` | Ordering only; does not pull in the named unit; stops run in reverse. A cycle is an error ([configuration problems](OPERATIONS.md#configuration-problems)) |
 | Unit: `PartOf` | Reverse stop/restart participation uses the running invocation's captured membership and ordering; restart restores active/activating members with new configuration, leaving otherwise unselected idle members inactive |
 | Unit: `StartLimitIntervalSec`, `StartLimitBurst` | Defaults 10s / 5; burst 0 disables the limit; explicit start resets the budget |
 | Service: `Type` | Default simple; simple launches a process; notify waits for readiness; oneshot waits for exit; proxies described below |
@@ -266,7 +266,7 @@ and `%NAME%` are not substituted.
 | Service: `ExecStop`, `ExecStopArg` | Optional single cooperative stop command; same executable/argument grammar as ExecStart |
 | Service: `User` | Format 2 system units of Type simple, oneshot and notify: the account the processes run as ([accounts](#accounts)); default LocalSystem |
 | Service: `UserLogon` | Beside `User=`: s4u (default) or session-or-s4u, the account's signed-in session first ([session logon](#session-logon)) |
-| Service: `Restart` | no (default), on-failure, always, on-watchdog |
+| Service: `Restart` | no (default), on-failure, always, on-watchdog; also covers a start that fails ([failed starts](#failed-starts)) |
 | Service: `RestartSec` | Recovery delay; default 100ms; setting 2s is a practical application default |
 | Service: `RestartBackoff` | Format 2: fixed (default) or exponential |
 | Service: `RestartMaxDelaySec` | Format 2: required positive finite cap for exponential backoff; at least RestartSec |
@@ -467,6 +467,33 @@ automatic recovery. The delay is the accepted total, not a live countdown.
 The snapshot copies both with the same invocation/configuration identity.
 Stop, removal and shutdown cancel accepted recovery; duplicate or stale results
 cannot replace its wait, increment the step or affect a replacement invocation.
+An explicit start during the wait replaces it and starts the unit at once.
+
+### Failed starts
+
+A start that fails counts as a failed exit: `Restart=on-failure` and `always`
+try again after `RestartSec`. That holds for the first start and for every
+automatic one, and covers a program or working directory that is missing or in
+use, an account that cannot be resolved or logged on, a notification pipe or
+output stream that is not available, readiness that does not arrive in time and
+a oneshot that exits with an error. `winctl start` still returns the error of
+its own attempt; the unit then shows `activating/auto-restart` with that reason.
+If nothing could be launched, the pause is at least 100 ms, also with
+`RestartSec=0`.
+
+Each attempt counts against `StartLimitBurst`. With `StartLimitBurst=0` a unit
+whose program path is wrong tries again every `RestartSec` without end. Stop the
+unit, or correct the file, reload and start it.
+
+A new process starts only once the output of the previous one is in the journal.
+An attempt waits for that no longer than `TimeoutStopSec`, then fails with
+`journal finalization did not complete`, and the next one waits again. A start
+that waits for the output of a process you just stopped is not retried.
+
+Not retried are a start that a stop, removal or shutdown overtakes, a setting
+that Windows refuses (reason `configuration`), a unit whose previous process
+could not be confirmed gone, a timer or watch that cannot be armed, and a unit
+that did not start because something it `Requires` failed.
 
 ## Startup readiness probes
 

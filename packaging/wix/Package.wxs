@@ -22,7 +22,7 @@
 		undo the new package's start.
 	-->
 	<Package Name="WinUnit Manager" Manufacturer="PLN" Version="$(PackageVersion)"
-		ProductCode="6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8"
+		ProductCode="5350D3B8-CE46-4956-BC25-6D000C6E4322"
 		UpgradeCode="A512B91F-1883-40FD-8EDB-5B8C5708DEEA"
 		Scope="perMachine" Language="1033" InstallerVersion="500">
 		<MajorUpgrade DowngradeErrorMessage="A newer package is installed." Schedule="afterInstallExecute" />

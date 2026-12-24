@@ -86,6 +86,8 @@ Start validates a plan against one configuration revision before side effects. `
 
 Coalesce compatible starts of the same unit. An accepted stop cancels pending activation/restart and takes precedence for that unit. Restart is one coordinated operation: snapshot participating active/activating units, stop the required set in reverse order, then start the restart set in forward order. Do not implement it as two unrelated public RPC calls. `PartOf` participates in that set even when the root does not also `Want` the member.
 
+A start refuses an ordering cycle. A stop never does, because running invocations and newer definitions can contradict each other: it keeps every member, leaves out only the waits that would close a cycle, explicit ordering before the default that dependents stop first, and records a warning.
+
 Operation records outlive an RPC connection. After acceptance, client disconnection cancels only the wait for a response; it does not leave an ambiguous half-owned process. Internal operation deadlines, explicit stop, and maintenance control cancellation. Return operation IDs and expose outcomes through status/query. Preserve the synchronous CLI experience by waiting on that operation; evolve the protocol version deliberately when schemas become incompatible.
 
 Timers and native watchers submit activation requests with their origin. They do not masquerade as an operator start that resets restart budgets. Define one shared rate limit for attempted activations and distinguish automatic restart from a new requested run. Limits, backoff, and maintenance suppression apply before spawning work.
@@ -96,7 +98,7 @@ Retain systemd-shaped INI, strict unknown-directive errors, literal environment 
 
 Introduce an explicit unit-format version before changing ambiguous semantics. Unversioned files retain the documented beta interpretation during migration; a converter/validator reports required changes and writes an explicit new version only on request. No silent AND-to-OR or CPU-unit conversion on reload or MSI upgrade. Resolve exact syntax and conversion rules in R3 before enabling new semantics in production.
 
-Parse and validate a full candidate revision outside the coordinator. Reject invalid replacements atomically and keep the last accepted revision, reporting all diagnostics. A cold load with invalid configuration exposes diagnostics and control but starts no units from an unaccepted revision. A valid removal is allowed: keep any live runtime as `not-found` load state with its captured invocation configuration, status, logs, and stop capability. Removal disarms future automatic restart and activation for that unit. Once stopped, it cannot start until a valid definition returns.
+Parse and validate a full candidate revision outside the coordinator. Reject invalid replacements atomically and keep the last accepted revision, reporting all diagnostics. The first load after a manager starts has no revision to keep. It leaves out files that are invalid and units in an ordering cycle, accepts the rest as one revision, and boots every unit in it that can run; a loaded unit that needs an absent one is not started. If the configuration cannot be read at all, nothing starts and control stays available. Each problem is reported with its reason and the manager is degraded until it is solved. A valid removal is allowed: keep any live runtime as `not-found` load state with its captured invocation configuration, status, logs, and stop capability. Removal disarms future automatic restart and activation for that unit. Once stopped, it cannot start until a valid definition returns.
 
 For a valid changed definition, the running invocation keeps its captured configuration. Explicit restart uses the latest accepted revision. Automatic recovery of that invocation continues with its captured revision; status shows when the accepted definition differs. Unit-kind changes with a live invocation require stop before replacement. Plans already accepted retain their revision, and new plans use the new revision. Reload alone never starts or stops a workload.
 
@@ -113,13 +115,12 @@ managers retain outer-job membership. Unit and user-manager jobs prohibit
 breakaway, so the broker exception does not relax workload containment.
 
 Lifecycle states remain inactive, activating, active, deactivating, and failed, with explicit substates and termination uncertainty.
-The existing beta manager uses `step` for process lifecycle events and a separate,
-identity-checked `publishStartOutcome` for explicit member results, including
-non-process starts and never-launched rejections. Publication produces active/running,
-inactive/no-substate, or failed/no-substate; an already failed watchdog retains its
-watchdog cause. The handler guards apply before publication, and transaction
-snapshots are never publication inputs. This is a documented transition adapter,
-not a second lifecycle authority. Health is separate: unknown, ready, degraded, or unhealthy. A process may be running while not ready. A successful oneshot normally becomes inactive with a successful last result; `RemainAfterExit=yes` explicitly retains active state.
+Every start, first or automatic and of every unit kind, passes one admission and
+one decision about its outcome, both under the unit's lock (`admitLaunchLocked`,
+`finishLaunchLocked`). The unit is `activating/start` between them, so no other
+transaction can take its new process for a leftover. The decision publishes the
+state, stops bound units and accepts recovery for a failed attempt; an attempt that
+was cancelled or replaced publishes nothing. Health is separate: unknown, ready, degraded, or unhealthy. A process may be running while not ready. A successful oneshot normally becomes inactive with a successful last result; `RemainAfterExit=yes` explicitly retains active state.
 
 Stop uses a deadline shared across the operation's phases:
 
