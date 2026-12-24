@@ -455,7 +455,7 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		}
 		return launchDecision{err: errors.Join(errors.New("start canceled"), result.err)}
 	}
-	if result.completed && rt.sessionEnded && !overtaken {
+	if result.completed && !effect.native() && rt.sessionEnded && !overtaken {
 		reason := sessionEndReason(rt.invocationSession)
 		result.err, result.detail = errors.Join(errors.New(reason), result.err), joinDetail(reason, result.detail)
 		result = result.retryable()

@@ -17,6 +17,7 @@ type scriptedTask struct {
 	mu          sync.Mutex
 	state       TaskState
 	last        taskRun
+	lastErr     error
 	looks       int
 	runs, stops int
 	onRun       func(*scriptedTask)
@@ -36,7 +37,7 @@ func (s *scriptedTask) status() (TaskStatus, error) {
 func (s *scriptedTask) lastRun() (taskRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.last, nil
+	return s.last, s.lastErr
 }
 
 func (s *scriptedTask) Run() error {
@@ -120,6 +121,22 @@ func TestTaskStartNotSeenRunning(t *testing.T) {
 				t.Fatalf("start = %+v, %v", st, err)
 			}
 		})
+	}
+}
+
+// A task that Windows shows as running or queued is known to have been taken,
+// also when its history cannot be read.
+func TestTaskStartWithoutHistory(t *testing.T) {
+	unreadable := errors.New("history cannot be read")
+	started := &scriptedTask{state: TaskReady, onRun: func(s *scriptedTask) { s.state, s.lastErr = TaskRunning, unreadable }}
+	queued := &scriptedTask{state: TaskQueued, lastErr: unreadable}
+	tasks := scriptedTasks(map[string]*scriptedTask{"started": started, "queued": queued})
+	if st, err := tasks.Start(context.Background(), "started", time.Second); err != nil || st.ActiveState() != "active" {
+		t.Errorf("task seen running: %+v, %v", st, err)
+	}
+	var accepted *TaskAcceptedError
+	if _, err := tasks.Start(context.Background(), "queued", time.Second); !errors.As(err, &accepted) || !errors.Is(err, unreadable) {
+		t.Errorf("queued task: %v", err)
 	}
 }
 

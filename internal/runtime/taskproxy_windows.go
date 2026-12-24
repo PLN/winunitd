@@ -142,15 +142,20 @@ func (w winTasks) Start(ctx context.Context, name string, timeout time.Duration)
 		}
 		return nil
 	})
+	if err != nil && st.State == TaskQueued {
+		// It runs without another request, so this one counts as taken.
+		return st, &TaskAcceptedError{fmt.Errorf("task %s is queued: %w", name, err)}
+	}
 	if err != nil || st.ActiveState() == "active" {
 		return st, err
 	}
 	for first := true; ; first = false {
 		err := w.open(ctx, name, func(task taskObject) error {
 			var err error
-			if st, err = task.status(); err == nil {
-				last, err = task.lastRun()
+			if st, err = task.status(); err != nil || st.ActiveState() == "active" {
+				return err
 			}
+			last, err = task.lastRun()
 			return err
 		})
 		switch {
@@ -165,7 +170,8 @@ func (w winTasks) Start(ctx context.Context, name string, timeout time.Duration)
 		case "failed":
 			return st, &TaskAcceptedError{fmt.Errorf("task %s entered unknown state while starting", name)}
 		case "inactive":
-			// Right after the request Windows may still show the run before it. A
+			// Right after the request Windows may still show the run before it, or
+			// the new time before the new state, so the first look proves nothing. A
 			// second run within one second leaves the time as it was.
 			if !first && last.ended() && (!last.at.Equal(before.at) || last.at.Equal(asked)) {
 				if err := last.refusal(); err != nil {
