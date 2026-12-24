@@ -31,13 +31,13 @@ func RunHost(run func(ctx context.Context) error) error {
 }
 
 // RunHostNotify is only available on Windows.
-func RunHostNotify(run func(ctx context.Context) error, onSession func(SessionChange), onClock func()) error {
+func RunHostNotify(run func(ctx context.Context) error, onSession func(), onClock func()) error {
 	_ = onSession
 	_ = onClock
 	return errNotWindows
 }
 
 // RunHostReady is only available on Windows.
-func RunHostReady(run func(context.Context, func()) error, onSession func(SessionChange), onClock func()) error {
+func RunHostReady(run func(context.Context, func()) error, onSession func(), onClock func()) error {
 	return errNotWindows
 }

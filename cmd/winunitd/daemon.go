@@ -27,11 +27,11 @@ import (
 // winunitd.exe (DESIGN.md §42, §66).
 var daemonJob *runtime.DaemonJob
 
-func serve(ctx context.Context, baseDir string, stderr io.Writer, sessions chan runtime.SessionChange, clock <-chan struct{}) (serveErr error) {
-	return serveReady(ctx, baseDir, stderr, sessions, clock, nil)
+func serve(ctx context.Context, baseDir string, stderr io.Writer, sessionWake, clock <-chan struct{}) (serveErr error) {
+	return serveReady(ctx, baseDir, stderr, sessionWake, clock, nil)
 }
 
-func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessions chan runtime.SessionChange, clock <-chan struct{}, ready func()) (serveErr error) {
+func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWake, clock <-chan struct{}, ready func()) (serveErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	job, err := runtime.OpenBrokerJob()
@@ -112,10 +112,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessions 
 		fmt.Fprintf(stderr, "winunitd: ordering cycle: %s\n", rel.Cycle)
 	}
 
-	if sessions == nil {
-		sessions = make(chan runtime.SessionChange, 32)
-	}
-	go runtime.WatchSessions(ctx, sessions)
+	sessions := make(chan runtime.SessionChange, 32)
+	go runtime.WatchSessions(ctx, sessionWake, sessions)
 	go host.Listen(ctx, sessions)
 	go host.WatchUserAdmission(ctx, admissionPath)
 	go watchClock(ctx, m, clock)

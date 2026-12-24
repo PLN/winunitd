@@ -194,7 +194,7 @@ func isStopCmd(cmd svc.Cmd) bool {
 type host struct {
 	run       func(ctx context.Context) error
 	runReady  func(ctx context.Context, ready func()) error
-	onSession func(SessionChange)
+	onSession func()
 	onClock   func()
 }
 
@@ -254,12 +254,11 @@ func (h *host) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<-
 					overlayTimeChangeAccept(current)
 				}
 			case svc.SessionChange:
-				// Convert the SCM EVENTDATA uintptr here, in the
-				// handler, not later. unsafe.Add is the same-expression
-				// pointer form; unsafe.Pointer(c.EventData) is a delayed
-				// uintptr round-trip (vet / checkptr).
-				if sc, ok := ParseSessionChange(c.Cmd, c.EventType, unsafe.Add(unsafe.Pointer(nil), c.EventData)); ok && h.onSession != nil {
-					h.onSession(sc)
+				// EventData, which names the session, is not read: Windows
+				// may have reused that memory, because x/sys returned from
+				// the control handler before this runs (golang/go#65832).
+				if h.onSession != nil {
+					h.onSession()
 				}
 			default:
 				if IsClockChangeControl(uint32(c.Cmd), c.EventType) {
@@ -310,10 +309,10 @@ func RunHost(run func(ctx context.Context) error) error {
 	return RunHostNotify(run, nil, nil)
 }
 
-// RunHostNotify is RunHost plus SESSIONCHANGE callbacks (user manager
-// auto-start on first logon) and TIMECHANGE / POWEREVENT (resume)
+// RunHostNotify is RunHost plus SESSIONCHANGE callbacks (wake WatchSessions;
+// user managers start on first logon) and TIMECHANGE / POWEREVENT (resume)
 // callbacks so calendar timers recompute (DESIGN.md §18).
-func RunHostNotify(run func(ctx context.Context) error, onSession func(SessionChange), onClock func()) error {
+func RunHostNotify(run func(ctx context.Context) error, onSession func(), onClock func()) error {
 	if run == nil {
 		return fmt.Errorf("nil service run function")
 	}
@@ -322,7 +321,7 @@ func RunHostNotify(run func(ctx context.Context) error, onSession func(SessionCh
 
 // RunHostReady reports Running only after run signals listener/coordinator
 // initialization. Workload activation need not finish before that signal.
-func RunHostReady(run func(context.Context, func()) error, onSession func(SessionChange), onClock func()) error {
+func RunHostReady(run func(context.Context, func()) error, onSession func(), onClock func()) error {
 	if run == nil {
 		return fmt.Errorf("nil service run function")
 	}

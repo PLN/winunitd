@@ -3,40 +3,43 @@
 package runtime
 
 import (
+	"slices"
 	"testing"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
 )
 
-func TestParseSessionChangeLogonLogoff(t *testing.T) {
-	n := windows.WTSSESSION_NOTIFICATION{Size: 8, SessionID: 3}
-	ptr := unsafe.Pointer(&n)
-
-	sc, ok := ParseSessionChange(svc.SessionChange, windows.WTS_SESSION_LOGON, ptr)
-	if !ok || !sc.Logon || sc.SessionID != 3 {
-		t.Fatalf("logon = %+v ok=%v", sc, ok)
+// Sign-ins and sign-outs are changes of a session's user. The session itself
+// can exist before the one and after the other.
+func TestSessionChangesFollowTheUser(t *testing.T) {
+	const alice, bob = `EXAMPLE\alice`, `EXAMPLE\bob`
+	in, out := SessionChange{SessionID: 1, Logon: true}, SessionChange{SessionID: 1}
+	prev := map[uint32]string{}
+	for _, step := range []struct {
+		name  string
+		state uint32
+		user  string
+		err   error
+		want  []SessionChange
+	}{
+		{"sign-in screen", windows.WTSActive, "", nil, nil},
+		{"connecting", windows.WTSConnected, alice, nil, nil},
+		{"signed in", windows.WTSActive, alice, nil, []SessionChange{in}},
+		{"disconnected", windows.WTSDisconnected, alice, nil, nil},
+		{"reconnecting", windows.WTSConnectQuery, alice, nil, nil},
+		{"query failed", windows.WTSActive, "", windows.ERROR_NOT_ENOUGH_MEMORY, nil},
+		{"another user", windows.WTSActive, bob, nil, []SessionChange{out, in}},
+		{"signed out", windows.WTSActive, "", nil, []SessionChange{out}},
+	} {
+		now := signedIn(prev, []windows.WTS_SESSION_INFO{{SessionID: 1, State: step.state}},
+			func(uint32) (string, error) { return step.user, step.err })
+		if got := sessionChanges(prev, now); !slices.Equal(got, step.want) {
+			t.Errorf("%s: changes %+v, want %+v", step.name, got, step.want)
+		}
+		prev = now
 	}
-	sc, ok = ParseSessionChange(svc.SessionChange, windows.WTS_SESSION_LOGOFF, ptr)
-	if !ok || sc.Logon || sc.SessionID != 3 {
-		t.Fatalf("logoff = %+v ok=%v", sc, ok)
-	}
-	_, ok = ParseSessionChange(svc.SessionChange, windows.WTS_CONSOLE_DISCONNECT, ptr)
-	if ok {
-		t.Fatal("disconnect is not logoff")
-	}
-	_, ok = ParseSessionChange(svc.SessionChange, windows.WTS_SESSION_LOCK, ptr)
-	if ok {
-		t.Fatal("lock is not logoff")
-	}
-	_, ok = ParseSessionChange(svc.Stop, windows.WTS_SESSION_LOGON, ptr)
-	if ok {
-		t.Fatal("stop is not a session change")
-	}
-	sc, ok = ParseSessionChange(svc.SessionChange, windows.WTS_CONSOLE_CONNECT, ptr)
-	if !ok || !sc.Logon {
-		t.Fatalf("console connect should start a manager if needed: %+v", sc)
+	if got := sessionChanges(map[uint32]string{1: alice}, signedIn(map[uint32]string{1: alice}, nil, nil)); !slices.Equal(got, []SessionChange{out}) {
+		t.Errorf("session gone: changes %+v, want a sign-out", got)
 	}
 }
 

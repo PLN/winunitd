@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -122,6 +123,26 @@ func TestHostStopCommandsRunThenReturn(t *testing.T) {
 				t.Fatalf("ssec=%v errno=%d", ssec, errno)
 			}
 		})
+	}
+}
+
+// By the time the service sees a session event its data may be gone, so the
+// event is only a wakeup. Reading the address below would crash.
+func TestHostSessionEventIsOnlyAWakeup(t *testing.T) {
+	woken := make(chan struct{}, 1)
+	h := &host{
+		run:       func(ctx context.Context) error { <-ctx.Done(); return nil },
+		onSession: func() { woken <- struct{}{} },
+	}
+	reqs := make(chan svc.ChangeRequest)
+	changes := make(chan svc.Status, 8)
+	done := make(chan struct{})
+	go func() { defer close(done); h.Execute(nil, reqs, changes) }()
+	reqs <- svc.ChangeRequest{Cmd: svc.SessionChange, EventType: windows.WTS_SESSION_LOGON, EventData: 1}
+	reqs <- svc.ChangeRequest{Cmd: svc.Stop}
+	<-done
+	if len(woken) != 1 {
+		t.Fatal("session event did not wake the session watch")
 	}
 }
 

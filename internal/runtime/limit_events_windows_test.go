@@ -72,24 +72,19 @@ func TestProcessLimitEventAndCleanup(t *testing.T) {
 	}
 }
 
-func TestLimitLoopDeliveryAndPortClose(t *testing.T) {
+func TestLimitLoopDeliveryAndStop(t *testing.T) {
 	for _, message := range []uint32{jobMsgActiveProcessLimit, jobMsgProcessMemoryLimit, jobMsgJobMemoryLimit, jobMsgNotificationLimit} {
 		t.Run(strconv.FormatUint(uint64(message), 10), func(t *testing.T) {
 			port, err := windows.CreateIoCompletionPort(windows.InvalidHandle, 0, 0, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
-			closed := false
-			t.Cleanup(func() {
-				if !closed {
-					_ = windows.CloseHandle(port)
-				}
-			})
+			t.Cleanup(func() { _ = windows.CloseHandle(port) })
 			job := &UnitJob{limitCh: make(chan struct{})}
 			done := make(chan struct{})
 			go func() { defer close(done); job.limitLoop(port) }()
 			for _, msg := range []uint32{6, message, message} { // NEW_PROCESS is not a violation; repeated hits are safe.
-				if err := windows.PostQueuedCompletionStatus(port, msg, 1, nil); err != nil {
+				if err := windows.PostQueuedCompletionStatus(port, msg, limitKey, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -101,14 +96,14 @@ func TestLimitLoopDeliveryAndPortClose(t *testing.T) {
 			if !job.ResourceLimitHit() {
 				t.Fatal("notification did not latch hit")
 			}
-			if err := windows.CloseHandle(port); err != nil {
+			// The port stays open: the loop must end before Close closes it.
+			if err := windows.PostQueuedCompletionStatus(port, 0, limitStopKey, nil); err != nil {
 				t.Fatal(err)
 			}
-			closed = true
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
-				t.Fatal("limit loop did not exit after port close")
+				t.Fatal("limit loop did not stop")
 			}
 		})
 	}

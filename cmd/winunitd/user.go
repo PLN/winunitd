@@ -131,7 +131,7 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	}
 
 	ch := make(chan runtime.SessionChange, 32)
-	go runtime.WatchSessions(ctx, ch)
+	go runtime.WatchSessions(ctx, nil, ch)
 	go m.WatchGraphicalSession(ctx, ch)
 
 	return <-serverErr

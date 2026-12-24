@@ -10,7 +10,6 @@ func InteractiveSessions() ([]uint32, error) {
 }
 
 // WatchSessions is a no-op off Windows.
-func WatchSessions(ctx context.Context, out chan<- SessionChange) {
-	_ = ctx
-	_ = out
+func WatchSessions(ctx context.Context, wake <-chan struct{}, out chan<- SessionChange) {
+	_, _, _ = ctx, wake, out
 }
