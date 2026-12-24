@@ -424,7 +424,7 @@ When a manager starts, one bad unit file does not keep the others from starting
 | The file does not parse or has an invalid value | Left out; `LoadState=error` |
 | `After`/`Before` form a cycle | Every unit in the cycle is left out; `LoadState=error` |
 | `Requires` or `BindsTo` names a unit that is missing, left out or itself unable to start | Loaded, not started at boot |
-| A timer or watch activates a service that is missing, left out or unable to start | Loaded, not started at boot |
+| A timer or watch activates a service that is missing, left out or unable to start | Started and reported; each activation fails until the service can start |
 | `Wants` or `After` names such a unit | Starts normally |
 | A file that replaces a built-in target is bad | The built-in target is used |
 
