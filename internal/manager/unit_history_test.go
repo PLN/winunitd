@@ -490,7 +490,7 @@ func TestUnitHistoryOfAWindowsService(t *testing.T) {
 		t.Fatal(err)
 	}
 	scm.set("work", runtime.SCMStopped, 0)
-	driveNativeUntil(t, clock, func() bool {
+	driveNativeUntil(t, m, clock, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return m.units["work.service"].state == core.Inactive
