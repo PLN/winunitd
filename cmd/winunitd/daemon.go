@@ -148,6 +148,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	// Control and SCM readiness precede workload activation. A waiting notify
 	// unit must not hide status/stop, and invalid configuration remains repairable.
 	startAdmittedWork(ctx, m, host, hold, loadErr, logf)
+	// Endpoints that only close late are recorded by finish, but are no failure
+	// of the service: SCM would start it again in the middle of an upgrade.
 	served = <-serving
 	return served.err
 }
@@ -167,8 +169,17 @@ var errEndpointsOpen = errors.New("closing the control endpoints did not finish"
 
 // serveResult is how serving the control endpoints ended.
 type serveResult struct {
-	err     error     // a cancellation when a requested stop ended it cleanly
+	err     error     // a cancellation when a requested stop ended it
+	open    error     // errEndpointsOpen when not every endpoint closed in time
 	stopped time.Time // when the stop was requested or an endpoint failed
+}
+
+// all is everything that went wrong, or the cancellation when nothing did.
+func (r serveResult) all() error {
+	if r.open != nil && runtime.IsCancellation(r.err) {
+		return r.open
+	}
+	return errors.Join(r.err, r.open)
 }
 
 // serveEndpoints runs the endpoints until ctx ends or one of them fails, and
@@ -184,7 +195,7 @@ func serveEndpoints(ctx context.Context, ready func(), endpoints ...func(context
 	if ready != nil {
 		ready()
 	}
-	var failed error
+	var failed, late error
 	record := func(err error) {
 		if !runtime.IsCancellation(err) {
 			failed = errors.Join(failed, err)
@@ -207,14 +218,14 @@ func serveEndpoints(ctx context.Context, ready func(), endpoints ...func(context
 			record(err)
 			continue
 		case <-limit.C:
-			record(errEndpointsOpen)
+			late = errEndpointsOpen
 		}
 		break
 	}
 	if failed == nil {
 		failed = ctx.Err()
 	}
-	return serveResult{err: failed, stopped: stopped}
+	return serveResult{err: failed, open: late, stopped: stopped}
 }
 
 // runningBuild identifies this binary for the compatibility floor, with the
@@ -284,8 +295,8 @@ func finish(baseDir string, served serveResult, m *manager.Manager, job *runtime
 	defer cancel()
 	err := finishContext(ctx, m, job, host, stderr)
 	failed := err
-	if !runtime.IsCancellation(served.err) {
-		failed = errors.Join(served.err, err)
+	if serving := served.all(); !runtime.IsCancellation(serving) {
+		failed = errors.Join(serving, err)
 	}
 	noteStopFailure(baseDir, failed)
 	return err

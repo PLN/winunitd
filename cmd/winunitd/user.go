@@ -140,5 +140,5 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	go m.WatchGraphicalSession(ctx, ch)
 
 	served = <-serving
-	return served.err
+	return served.all()
 }

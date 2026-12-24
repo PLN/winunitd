@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/runtime"
 )
 
 func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
@@ -64,7 +69,8 @@ func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
 }
 
 // Endpoints whose listener does not close share one limit, and the failure that
-// ended serving is kept.
+// ended serving is kept. Without one the service still ends as stopped, because
+// SCM starts a failed service again, and only the record tells.
 func TestStuckEndpointsShareOneLimit(t *testing.T) {
 	limit := endpointCloseLimit
 	endpointCloseLimit = 100 * time.Millisecond
@@ -89,8 +95,19 @@ func TestStuckEndpointsShareOneLimit(t *testing.T) {
 			}
 			select {
 			case result := <-done:
-				if !errors.Is(result.err, errEndpointsOpen) || errors.Is(result.err, broken) != failed {
-					t.Fatalf("result: %v", result.err)
+				if errors.Is(result.err, broken) != failed || runtime.IsCancellation(result.err) == failed {
+					t.Fatalf("service result: %v", result.err)
+				}
+				base := t.TempDir()
+				if err := finish(base, result, nil, nil, nil, io.Discard); err != nil {
+					t.Fatalf("cleanup: %v", err)
+				}
+				log, err := os.ReadFile(journal.DaemonLogPath(base))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(log), errEndpointsOpen.Error()) || strings.Contains(string(log), broken.Error()) != failed {
+					t.Fatalf("records:\n%s", log)
 				}
 				if took := result.stopped.Sub(requested); took > endpointCloseLimit {
 					t.Fatalf("the stop counts from %v after the request", took)
