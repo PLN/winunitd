@@ -9,7 +9,7 @@
   The script does not assign an evidence id. Pass -EvidenceId only when
   publishing a reviewed run. A skipped case is missing evidence.
 
-  Installer 0.6.4 is the current source package; 0.6.3, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.0, 0.3.0, 0.1.1 and 0.1.0 are earlier releases. -OlderMsi is an
+  Installer 0.6.5 is the current source package; 0.6.4, 0.6.3, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.0, 0.3.0, 0.1.1 and 0.1.0 are earlier releases. -OlderMsi is an
   operator-supplied earlier package with the same UpgradeCode, or a
   package discovered under dist\wix, the top of packaging\wix, or
   beside the product MSI. This script does not invent a version.
@@ -42,8 +42,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $ProgressPreference = 'SilentlyContinue'
 
-$InstallerVersion = '0.6.4'
-$ProductCode = '6B75F611-40EC-4923-B68C-145BAE627296'
+$InstallerVersion = '0.6.5'
+$ProductCode = 'EF15AFE1-7616-45DF-984D-B6BAE47419B0'
 $UpgradeCode = 'A512B91F-1883-40FD-8EDB-5B8C5708DEEA'
 $BetaUpgradeCode = '9443AE50-251B-4A46-9465-B835A3A27133'
 $script:PackageSha = ''

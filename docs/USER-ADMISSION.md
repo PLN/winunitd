@@ -67,7 +67,10 @@ and interpreted as logoffs.
 
 Four native admission workers are shared by logon and linger requests. Session
 reconciliation, policy refresh and linger scanning each have one reserved owned
-slot. The session listener queues cleanup using four wait workers with one entry
+slot. The reconciliation and linger slots are held only while they look; the starts
+that follow use the four workers, one user beside the other, and a start that hangs
+holds up neither the other users nor the next pass. The session listener queues
+cleanup using four wait workers with one entry
 per retained SID. A timed-out native stop remains owned per process, so the
 128-instance cap also bounds retained user-process stop attempts. These fixed
 limits are implementation bounds; configurable quotas remain future work.
@@ -167,7 +170,7 @@ Application-channel unit does not grant access to that channel. The
 records explicit headless-account access. Its fixtures also publish probe events
 and therefore need a separate write grant; ordinary subscriptions need read access.
 
-Admission snapshots are copied and revisioned. Delayed file probes and launches recheck their session request and policy revision. Explicit revocation respects an independent linger grant; disabling that last grant cannot keep a manager through a revoked interactive session.
+Admission snapshots are copied and revisioned. Delayed file probes and token lookups recheck their session request and policy revision. A start that was accepted goes on as long as its user has an admitted session or a linger grant: a repeated event, the periodic pass or a policy change for somebody else does not end it. The end of the last session, a removed or changed grant it logs on with, or a denying policy does, also when the same session or grant comes back meanwhile. Explicit revocation respects an independent linger grant; disabling that last grant cannot keep a manager through a revoked interactive session.
 
 Session reconciliation applies successful enumerations as authoritative snapshots:
 missing sessions invalidate pending token requests and release interactive ownership.

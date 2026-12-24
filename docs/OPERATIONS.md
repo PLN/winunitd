@@ -227,7 +227,7 @@ records `previous run crashed: <cause>` as `daemon.stop-failed` and event 1005. 
 previous run of the system manager that left neither a close record nor a trace is
 reported there too, as `previous run ended without closing`: it was killed, or the
 machine lost power. A user manager does not report that, because the system manager
-ends it that way at a sign-out.
+can [end it that way](#how-a-user-manager-stops).
 
 Three things that Windows may never answer do not hold the stop of the manager:
 
@@ -236,17 +236,16 @@ Three things that Windows may never answer do not hold the stop of the manager:
   return` and stops the other units. A process that still appears ends with the
   manager. A start that already has a process ends it and keeps its own limit. A
   `Type=scm` or `Type=scheduled-task` start is waited for within the whole stop
-  limit, because Windows and not the manager owns what it starts.
+  limit, because Windows and not the manager owns what it starts. A `BindsTo=`
+  stop that waits for a start without a process gives up together with it. The
+  logon and the creation of a user manager count as such a start too: the record
+  then names the session or the user.
 - **An `ExecStop` launch.** Once units and user managers have stopped, the manager
   waits five seconds more for it, records `<unit>: ExecStop launch did not return`
   and ends.
 - **Closing the control endpoints.** That takes at most five seconds for both.
   An endpoint that is still open then is recorded, but does not by itself make the
   service end with an error.
-
-One wait is not bounded this way: a `BindsTo` stop that was already waiting for a
-start inside Windows when the shutdown began
-([#64](https://github.com/PLN/winunitd/issues/64)).
 
 ### Restart budget and timer storage
 
@@ -643,6 +642,40 @@ managers it brokers; a user manager started directly with
 written only while the system manager is stopped; see
 [enforcement](INSTALLATION.md#enforcement).
 
+## How a user manager stops
+
+The system manager asks a user manager to stop, and terminates it only when that
+takes too long. This applies to a stop of the service, a Windows shutdown,
+`winctl maintenance`, the last sign-out, `disable-linger` and a withdrawn
+admission. The user's units then stop as they do under the system manager:
+`ExecStop=` runs, and their logs are completed.
+
+A user manager has 30 seconds, of which 25 are for its units. What is left after
+that is terminated. A shutdown and `winctl maintenance` ask all user managers at
+once, beside the stop of the system units, so together they take no longer than
+one. Until a manager has ended, `winctl status` shows its user as `cleanup`.
+
+- **A forced end is recorded** as `daemon.stop-failed` and event 1005: `user manager
+  <SID> did not stop within 30s; terminated`. It does not make a stop of the
+  service or `winctl maintenance` fail. A process that cannot be confirmed to have
+  ended does.
+- **At a sign-out** Windows ends the processes of the session itself. In lab runs the
+  user manager was gone before it could be asked, so do not count on `ExecStop=`
+  there. The same goes for a signed-in user during a Windows shutdown, because Windows
+  signs users out first; a stop of the service or `winctl maintenance` before the
+  restart does run it.
+- **A sign-in while the previous manager stops** gets its own manager within about
+  ten seconds after that.
+- **`winctl disable-linger`** answers once the manager has stopped, which can take
+  up to 40 seconds.
+- The request is an event that belongs to SYSTEM and that only SYSTEM can set. If
+  another program has taken its name, the manager is terminated without being
+  asked, and that is recorded. The same goes for a manager started by hand with
+  `winunitd --user-manager`, which has no such event and ends with its console.
+
+During an upgrade the installed version stops the user managers. Version 0.6.4 and
+earlier terminate them.
+
 ## Headless user managers
 
 Lingering users run in session zero. Their profile lifetime belongs
@@ -695,6 +728,11 @@ The broker keeps helper cleanup and the bounded readiness read until they finish
 The helper's internal command-line mode is not an operator startup interface.
 Existing station names are rejected instead of reusing their permissions.
 
+Lingering users start independently of each other, up to four at a time. A logon
+that hangs, for example without a domain controller, holds up nobody else. A user
+who lingers and is signed in as well gets the token of the session when both are
+there as the service starts.
+
 Headless launch requires a session-zero SYSTEM broker in its verified root job.
 The suspended user process must inherit that job and join its dedicated job
 before resuming. Interactive managers continue to use WTS tokens and Windows'
@@ -729,9 +767,21 @@ this is distinct from the current session count. Cleanup removes its record.
 elapsed time since this manager started. Adjusting the wall clock does not
 consume either delay. Windows uses uptime that includes sleep and hibernation;
 see [Windows time](https://learn.microsoft.com/en-us/windows/win32/sysinfo/windows-time).
-`OnCalendar` uses civil time, and `OnUnitActiveSec` uses the last accepted
-activation timestamp. Clock-change/resume notifications reconcile these wall
-deadlines; the scheduler also polls as a fallback.
+`OnCalendar` uses civil time, and `OnUnitActiveSec` uses the last successful start
+of the target unit, whoever started it and also when that was before the timer was
+started. Clock-change/resume notifications reconcile these wall deadlines; the
+scheduler also polls as a fallback.
+
+`OnBootSec` runs its target once per Windows boot. A restart of the service or the
+timer, or another delay in its file, does not repeat that run. A run that failed,
+or that a condition such as `RequiresInteractiveSession=` skipped, does not count,
+so the next start of the timer runs it again. `OnStartupSec` counts again whenever
+the timer is started. A run at any trigger, also a retried one, covers the boot and
+startup delays that have passed by then.
+
+After the clock was set back by at most 24 hours, a calendar time that has already
+run does not run a second time. With a larger correction the date of that run
+counts as wrong, and the calendar starts anew.
 
 A timer can combine relative and wall triggers. Each retains its own clock
 basis: moving the wall clock across the displayed projection of a relative
@@ -746,7 +796,24 @@ inside a spring-forward gap moves to the first valid instant after that gap on
 the same date. A repeated time during rollback uses its first occurrence,
 including offset changes shorter than one hour. Reconciliation does not deliver
 the second copy; the next matching civil date remains eligible. Persistent
-catch-up and interrupted-attempt recovery retain the rules below.
+catch-up and interrupted-attempt recovery retain the rules below. A new timer with
+`Persistent=yes` also catches up its first time, counted from when it was first
+started.
+
+## Failed timer activations
+
+When the target of a timer cannot be started, the timer stays active and goes on
+with its next time. `winctl status TIMER` and `winctl list-timers` show the time and
+the reason of the last failed activation (`timerLastFailure` and
+`timerLastFailureAt` in JSON), and the log of the timer gets a line `activation of
+UNIT failed: REASON`. The next successful activation clears it, and so does a stop
+of the timer.
+
+A timer with only `OnUnitActiveSec=` has no next time after a failed run, because
+that time counts from a successful start. It goes on once its unit has started.
+
+`winctl verify` reports `missing unit UNIT` for a timer whose target does not exist.
+A reload accepts such a timer; its target can be added later.
 
 ## Timer storage work
 
