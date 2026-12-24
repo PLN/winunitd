@@ -31,7 +31,7 @@ func (m *Manager) replaceLocked(units []*unit.Unit, g *core.Graph, links map[str
 		if keep[name] {
 			continue
 		}
-		if rt.sub == core.SubAutoRestart {
+		if rt.sub == core.SubAutoRestart || rt.refusedRestart != nil {
 			rt.endLoop(m.now()) // nothing else tells the rest
 		}
 		if rt.retainWithoutConfig() {

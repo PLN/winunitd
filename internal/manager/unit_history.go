@@ -191,9 +191,10 @@ func (rt *unitRuntime) noteRestart(now time.Time, delay time.Duration) {
 	}
 }
 
-// settleEnd ends a loop whose last end has no restart after it.
+// settleEnd ends a loop whose last end has no restart after it. A restart that
+// waits for a stop helper can still come: releaseStopHelper decides then.
 func (rt *unitRuntime) settleEnd(now time.Time) {
-	if rt.history.held != "" {
+	if rt.history.held != "" && rt.refusedRestart == nil {
 		rt.endLoop(now)
 	}
 }

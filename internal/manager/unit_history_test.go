@@ -327,6 +327,51 @@ func TestUnitHistoryOfAUnitRemovedInALoop(t *testing.T) {
 	})
 }
 
+// A restart that waits for an overrunning ExecStop is still part of the loop.
+func TestUnitHistoryOfALoopWithDelayedRestarts(t *testing.T) {
+	launch := &cooperativeLauncher{mode: "cooperate"}
+	m, clock := managerWithFake(t, launch, map[string]string{
+		"work.service": loopService + "ExecStop=C:\\Tools\\stop.exe\nTimeoutStopSec=5s\n",
+	})
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		crashOnce(t, m, clock, 1)
+	}
+	before := historyText(historyLines(t, m, "restart in 2s"))
+	overrun := func() (release func()) {
+		launch.mode, launch.entered, launch.release = "late", make(chan struct{}), make(chan struct{})
+		currentProc(m).die(42)
+		<-launch.entered
+		clock.Advance(4 * time.Second)
+		waitCond(t, func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			rt := m.units["work.service"]
+			return rt.state == core.Failed && rt.proc == nil && rt.cleanup == cleanupHelper
+		})
+		return func() { close(launch.release) }
+	}
+	for range 3 {
+		overrun()()
+		waitSub(t, m, "work.service", core.SubAutoRestart)
+		advanceRestart(t, clock, 2*time.Second)
+		waitState(t, m, "work.service", core.Active)
+	}
+	// A stop that takes the restart away ends the loop.
+	release := overrun()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, _ = m.StopContext(ctx, "work") // accepted; it waits for the helper
+	release()
+	lines := historyLines(t, m, "exited: exit status 42; ExecStop ")
+	after := strings.Split(strings.TrimPrefix(historyText(lines), before+"\n"), "\n")
+	if len(after) != 2 || !strings.HasPrefix(after[0], "restarted 6 times since ") {
+		t.Fatalf("after the first lines:\n%s", strings.Join(after, "\n"))
+	}
+}
+
 // A unit that is being ended is not reported as running after its minute.
 func TestUnitHistoryOfAWatchdogStopInALoop(t *testing.T) {
 	launch := &cooperativeLauncher{mode: "cooperate"}

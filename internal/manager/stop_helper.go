@@ -122,6 +122,8 @@ func (m *Manager) releaseStopHelper(h *stopHelperWork, p runtime.Process, err er
 		rt.refusedRestart = nil
 		if work := m.acceptRecoveryLocked(refused.request); work != nil {
 			go m.runRecovery(work)
+		} else {
+			rt.settleEnd(m.now())
 		}
 	}
 }
