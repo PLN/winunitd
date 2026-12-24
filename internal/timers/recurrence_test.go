@@ -133,18 +133,22 @@ func TestBootDelayRunsOncePerBoot(t *testing.T) {
 		OnBootSec: time.Minute, OnBootSecSet: true, OnUnitActiveSec: time.Hour, OnUnitActiveSecSet: true}
 	other := spec
 	other.Unit = "other.service"
+	bootOnly := spec
+	bootOnly.OnUnitActiveSec, bootOnly.OnUnitActiveSecSet = 0, false
 	for _, tc := range []struct {
 		name    string
 		success bool // of the run before the restart
 		boot    uint32
+		first   Spec
 		spec    Spec
 		runs    int32
 	}{
-		{"same boot", true, boot, spec, 0},
-		{"failed before", false, boot, spec, 1},
-		{"next boot", true, boot + 1, spec, 1},
-		{"boot unknown", true, 0, spec, 1},
-		{"other target", true, boot, other, 1},
+		{"same boot", true, boot, spec, spec, 0},
+		{"failed before", false, boot, spec, spec, 1},
+		{"next boot", true, boot + 1, spec, spec, 1},
+		{"boot unknown", true, 0, spec, spec, 1},
+		{"other target", true, boot, spec, other, 1},
+		{"interval added", true, boot, bootOnly, spec, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, now := intentFixture(t)
@@ -162,7 +166,7 @@ func TestBootDelayRunsOncePerBoot(t *testing.T) {
 				close(done)
 			})
 			defer e.Stop()
-			e.Arm(spec)
+			e.Arm(tc.first)
 			<-done
 			e.Stop()
 
@@ -178,4 +182,24 @@ func TestBootDelayRunsOncePerBoot(t *testing.T) {
 			wantRuns(t, again, runs, tc.runs)
 		})
 	}
+}
+
+// The first time passes while the state of the new timer is still being read.
+func TestPersistentTimerArmedJustBeforeItsTime(t *testing.T) {
+	store, spec, noon := intentFixture(t)
+	midnight := noon.Add(12 * time.Hour)
+	f := NewFake(midnight.Add(-time.Second))
+	reading, read := make(chan struct{}), make(chan struct{})
+	slow := &Store{dir: store.dir, load: func(name string) (Runtime, error) {
+		close(reading)
+		<-read
+		return store.LoadChecked(name)
+	}}
+	e, runs := recordingEngine(t, f.Clock(), slow)
+	e.Arm(spec)
+	<-reading
+	f.Advance(2 * time.Second)
+	close(read)
+	waitNext(t, e, spec.Name, midnight.Add(24*time.Hour))
+	wantRuns(t, e, runs, 1)
 }

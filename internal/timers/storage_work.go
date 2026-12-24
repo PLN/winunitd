@@ -69,14 +69,14 @@ func (e *Engine) loadPending() {
 // pending activation is a run already, and can still be refused as it is.
 func (e *Engine) recordFirstArm(a *armed, rt *Runtime) error {
 	e.mu.Lock()
-	spec := a.spec
+	spec, at := a.spec, a.at
 	current := e.running && e.armed[spec.Name] == a && a.loading
 	e.mu.Unlock()
 	if !current || !spec.Persistent || len(spec.OnCalendar) == 0 ||
 		!lastRun(*rt).IsZero() || !rt.ArmedAt.IsZero() || rt.Activation.Result == "pending" {
 		return nil
 	}
-	rt.ArmedAt = e.clk.now()
+	rt.ArmedAt = at
 	return e.store.Save(spec.Name, *rt)
 }
 
@@ -87,7 +87,7 @@ func (e *Engine) resumeBoot(spec Spec, rt *Runtime) {
 		return
 	}
 	rt.FiredBoot = rt.Boot.Delivered
-	if spec.OnUnitActiveSecSet && rt.LastUnitActive.IsZero() {
+	if rt.LastUnitActive.IsZero() {
 		rt.LastUnitActive = rt.Boot.Active
 	}
 }

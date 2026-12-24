@@ -949,7 +949,10 @@ func (m *Manager) executeStartOperation(ctx context.Context, name string, origin
 		// Only dependent units failed to stop. The others start again, and the
 		// operation then fails with the names.
 	}
-	_, err := tx.Execute(ctx, operationStarter{manager: m, definitions: definitions})
+	run, err := tx.Execute(ctx, operationStarter{manager: m, definitions: definitions})
+	if timer, ok := origin.(*timerOrigin); ok {
+		timer.skipped = err == nil && run.StateOf(name) == core.Inactive
+	}
 	err = errors.Join(stopErr, err)
 	message := waitFailMessage(err)
 	m.mu.Lock()

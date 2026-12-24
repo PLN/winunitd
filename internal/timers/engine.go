@@ -74,6 +74,7 @@ type armed struct {
 	firing       bool
 	retry        *pendingRetry
 	token        uint64
+	at           time.Time // of the arm, however long its state takes to load
 	spec         Spec
 	rt           Runtime
 	next         time.Time
@@ -520,7 +521,7 @@ func (e *Engine) Arm(spec Spec) uint64 {
 	}
 	e.nextArm++
 	if a, ok := e.armed[spec.Name]; ok {
-		a.token = e.nextArm
+		a.token, a.at = e.nextArm, e.clk.now()
 		a.firing = false
 		a.retry = nil
 		if a.spec.Unit != spec.Unit {
@@ -541,7 +542,7 @@ func (e *Engine) Arm(spec Spec) uint64 {
 		e.kickLocked()
 		return a.token
 	}
-	a := &armed{spec: spec, token: e.nextArm}
+	a := &armed{spec: spec, token: e.nextArm, at: e.clk.now()}
 	a.noteUnitActiveAt()
 	e.armed[spec.Name] = a
 	if e.store != nil && (e.store.dir != "" || e.store.load != nil) {
@@ -558,7 +559,7 @@ func (e *Engine) Arm(spec Spec) uint64 {
 }
 
 func (a *armed) noteUnitActiveAt() {
-	if at := a.spec.UnitActiveAt; a.spec.OnUnitActiveSecSet && at.After(a.rt.LastUnitActive) {
+	if at := a.spec.UnitActiveAt; at.After(a.rt.LastUnitActive) {
 		a.rt.LastUnitActive = at
 	}
 }
@@ -597,7 +598,7 @@ func (e *Engine) Retain(keep map[string]bool) {
 }
 
 // UnitActive records that the activated unit last became active, for
-// OnUnitActiveSec.
+// OnUnitActiveSec. A timer without one keeps it too: an edit can add it.
 func (e *Engine) UnitActive(unit string, when time.Time) {
 	if e == nil || unit == "" {
 		return
@@ -609,12 +610,14 @@ func (e *Engine) UnitActive(unit string, when time.Time) {
 	defer e.mu.Unlock()
 	changed := false
 	for _, a := range e.armed {
-		if a.spec.Unit != unit || !a.spec.OnUnitActiveSecSet {
+		if a.spec.Unit != unit {
 			continue
 		}
 		a.rt.LastUnitActive = when
-		e.rescheduleLocked(a)
-		changed = true
+		if a.spec.OnUnitActiveSecSet {
+			e.rescheduleLocked(a)
+			changed = true
+		}
 	}
 	if changed {
 		e.kickLocked()
@@ -624,6 +627,16 @@ func (e *Engine) UnitActive(unit string, when time.Time) {
 // RecordResult stores last successful execution after the activated unit
 // start attempt.
 func (e *Engine) RecordResult(event Fire, success bool) {
+	e.recordResult(event, success, success)
+}
+
+// RecordSkip stores an activation whose unit did not run because a condition
+// was not met. That is a success, but OnBootSec has not had its run.
+func (e *Engine) RecordSkip(event Fire) {
+	e.recordResult(event, true, false)
+}
+
+func (e *Engine) recordResult(event Fire, success, ran bool) {
 	name := event.Name
 	if e == nil || name == "" {
 		return
@@ -650,7 +663,7 @@ func (e *Engine) RecordResult(event Fire, success bool) {
 	}
 	if success {
 		rt.LastSuccess = e.clk.now()
-		if e.clk.BootID != 0 {
+		if ran && e.clk.BootID != 0 {
 			rt.Boot = BootRecord{ID: e.clk.BootID, Unit: event.Unit, Delivered: rt.FiredBoot, Active: rt.LastUnitActive}
 		}
 	}

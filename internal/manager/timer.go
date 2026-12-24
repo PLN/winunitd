@@ -34,13 +34,18 @@ func (m *Manager) onTimerElapsed(event timers.Fire) {
 	if activated == "" {
 		return
 	}
-	_, err := m.startFromOrigin(context.Background(), activated, &timerOrigin{name: name, token: event.Token})
+	origin := &timerOrigin{name: name, token: event.Token}
+	_, err := m.startFromOrigin(context.Background(), activated, origin)
 	if m.engine != nil {
 		if errors.Is(err, errStartCapacity) {
 			m.engine.Retry(event)
 			return
 		}
 		m.noteActivation(event, err)
+		if err == nil && origin.skipped {
+			m.engine.RecordSkip(event)
+			return
+		}
 		m.engine.RecordResult(event, err == nil)
 	}
 }
@@ -110,8 +115,9 @@ type activationOrigin interface {
 }
 
 type timerOrigin struct {
-	name  string
-	token uint64
+	name    string
+	token   uint64
+	skipped bool // the unit did not run because a condition was not met
 }
 
 func (*timerOrigin) countsStartLimit() bool { return true }

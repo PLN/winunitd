@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,4 +140,30 @@ func TestTimerShowsItsFailedActivation(t *testing.T) {
 		st, err := m.Status("backup.timer")
 		return err == nil && st.Unit.TimerLastFailure == "" && st.Unit.TimerLastFailureAt == ""
 	})
+}
+
+// Nobody was signed in at the boot run, so it is still due.
+func TestBootRunSkippedByConditionStaysDue(t *testing.T) {
+	var signedIn atomic.Bool
+	m, launch := userTestManager(t, signedIn.Load, map[string]string{
+		"work.service": "[Unit]\nRequiresInteractiveSession=yes\n[Service]\nType=oneshot\nExecStart=C:\\Tools\\work.exe\n",
+		"work.timer":   "[Timer]\nOnBootSec=1s\nOnCalendar=daily\nPersistent=yes\n",
+	})
+	arm := func() {
+		t.Helper()
+		if _, err := m.Start(context.Background(), "work.timer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arm()
+	waitCond(t, func() bool { return m.engine.Status("work.timer").Activation.Result == "success" })
+	if n := len(launch.units()); n != 0 {
+		t.Fatalf("service started %d times without a session", n)
+	}
+	if _, err := m.Stop("work.timer"); err != nil {
+		t.Fatal(err)
+	}
+	signedIn.Store(true)
+	arm()
+	waitCond(t, func() bool { return len(launch.units()) == 1 })
 }
