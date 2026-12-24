@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -32,22 +33,30 @@ func (h *UserHost) SetUserAdmission(p UserAdmission) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultStopTimeout)
+	// Side by side: each manager gets the whole limit within this one wait. It
+	// ends when the host closes: the shutdown waits for every stop itself.
+	ctx, cancel := h.stopContext(h.life)
 	defer cancel()
-	var result error
-	for _, sid := range revoked {
-		unlock, err := h.ops.lockContext(ctx, sid)
-		if err != nil {
-			result = errors.Join(result, err)
-			continue
-		}
-		inst, revoke := h.acceptAdmissionRevocation(sid)
-		if revoke {
-			result = errors.Join(result, h.killUserInstance(ctx, sid, inst))
-		}
-		unlock()
+	results := make([]error, len(revoked))
+	var stops sync.WaitGroup
+	for i, sid := range revoked {
+		stops.Go(func() { results[i] = h.revokeUser(ctx, sid) })
 	}
-	return result
+	stops.Wait()
+	return errors.Join(results...)
+}
+
+func (h *UserHost) revokeUser(ctx context.Context, sid string) error {
+	unlock, err := h.ops.lockContext(ctx, sid)
+	if err != nil {
+		return fmt.Errorf("user manager %s: its start or stop in progress did not finish: %w", sid, err)
+	}
+	defer unlock()
+	inst, revoke := h.acceptAdmissionRevocation(sid)
+	if !revoke {
+		return nil
+	}
+	return h.killUserInstance(ctx, sid, inst)
 }
 
 // WatchUserAdmission reconciles file-based opt-in and administrator edits.

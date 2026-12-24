@@ -45,6 +45,12 @@ func (p *profiledUserManager) Wait(ctx context.Context) error {
 	}
 	return p.proc.Wait(ctx)
 }
+func (p *profiledUserManager) RequestStop() error {
+	if stopper, ok := p.proc.(UserManagerStopper); ok {
+		return stopper.RequestStop()
+	}
+	return ErrNoStopRequest
+}
 func (p *profiledUserManager) Kill() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

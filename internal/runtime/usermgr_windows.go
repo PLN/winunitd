@@ -28,6 +28,8 @@ type userMgrProc struct {
 	thread     windows.Handle
 	unassigned bool
 	job        *DaemonJob
+	stopEvent  windows.Handle
+	stopErr    error // why there is no stopEvent
 	closed     bool
 }
 
@@ -46,6 +48,7 @@ func StartUserManager(spec UserManagerSpec) (UserManagerProc, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: no WTS token handle for SID %s", ErrNoUserToken, spec.SID)
 	}
+	spec.stopEvent = len(spec.cmdArgv) == 0
 	var profile io.Closer
 	if spec.LoadProfile {
 		var session, returned uint32
@@ -203,6 +206,7 @@ func createUserManagerWithBoundary(tok windows.Token, spec UserManagerSpec, job,
 		return p, err
 	}
 	p.unassigned = false
+	p.createStopEvent(spec)
 	if spec.suspended != nil {
 		spec.suspended(p.pid)
 	}
@@ -407,6 +411,12 @@ func (p *userMgrProc) closeHandles() error {
 			return fmt.Errorf("close user manager process: %w", err)
 		}
 		p.process = 0
+	}
+	if p.stopEvent != 0 {
+		if err := windows.CloseHandle(p.stopEvent); err != nil {
+			return fmt.Errorf("close user manager stop event: %w", err)
+		}
+		p.stopEvent = 0
 	}
 	p.closed = true
 	return nil

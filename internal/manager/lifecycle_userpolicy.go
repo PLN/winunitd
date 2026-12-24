@@ -20,6 +20,64 @@ func (o userSessionOrigin) currentLocked(h *UserHost) bool {
 	return h.sessionRequests[o.session] == o.request && h.admissionRevision == o.revision
 }
 
+// mayRunLocked reports whether sid may have a manager: it has a linger grant, or
+// a session, whichever that is, that the policy admits. probed is whether its
+// unit files were seen, for a policy that asks for them. Caller holds h.mu.
+func (h *UserHost) mayRunLocked(sid string, probed bool) bool {
+	if h.lingeringLocked(sid) {
+		return true
+	}
+	if allow, probe := h.admission.decision(sid); !allow && (!probe || !probed) {
+		return false
+	}
+	for _, mapped := range h.sessions {
+		if mapped == sid {
+			return true
+		}
+	}
+	return false
+}
+
+// startWantedLocked reports whether an accepted start may still go on. Events
+// that repeat what is known, the periodic pass and policy edits for others do
+// not end it. Caller holds h.mu.
+func (h *UserHost) startWantedLocked(w *userNativeWork) bool {
+	return !w.withdrawn && h.mayRunLocked(w.sid, w.probed)
+}
+
+// withdrawStartsLocked ends every start in flight for sid, so that a session or
+// grant that comes back meanwhile does not revive one with an old token.
+func (h *UserHost) withdrawStartsLocked(sid string) {
+	for w := range h.nativeWork {
+		if w.sid == sid {
+			w.withdrawn = true
+		}
+	}
+}
+
+// withdrawGrantLocked ends what the linger grant of sid held, after that grant
+// was removed or replaced: every start that logs on with it, and one for a
+// session that has ended since. Caller holds h.mu.
+func (h *UserHost) withdrawGrantLocked(sid string) {
+	held := h.mayRunLocked(sid, true)
+	for w := range h.nativeWork {
+		if w.sid == sid && (w.linger || !held) {
+			w.withdrawn = true
+		}
+	}
+}
+
+// forgetSessionLocked removes a session that ended or now belongs to another
+// user, and withdraws the starts of its user unless something else holds them.
+func (h *UserHost) forgetSessionLocked(sessionID uint32) string {
+	sid := h.sessions[sessionID]
+	delete(h.sessions, sessionID)
+	if sid != "" && !h.mayRunLocked(sid, true) {
+		h.withdrawStartsLocked(sid)
+	}
+	return sid
+}
+
 func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWork, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -38,8 +96,7 @@ func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWo
 	h.nextSessionRequest++
 	request := h.nextSessionRequest
 	work, err := h.acceptNativeUserWorkLocked()
-	if err != nil {
-		delete(h.sessionRequests, sessionID)
+	if err != nil { // one already in progress for this session goes on
 		return 0, nil, fmt.Errorf("session %d admission: %w", sessionID, err)
 	}
 	h.sessionRequests[sessionID] = request
@@ -47,6 +104,17 @@ func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWo
 		h.sessionObservations[sessionID] = userSessionObservation{}
 	}
 	return request, work, nil
+}
+
+// sessionUserUnknownLocked reports whether a lookup is in progress for a session
+// that has no user yet. Caller holds h.mu.
+func (h *UserHost) sessionUserUnknownLocked() bool {
+	for id := range h.sessionRequests {
+		if _, known := h.sessions[id]; !known {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *UserHost) finishSessionRequest(sessionID uint32, request uint64) {
@@ -57,7 +125,7 @@ func (h *UserHost) finishSessionRequest(sessionID uint32, request uint64) {
 	}
 }
 
-func (h *UserHost) acceptSessionIdentity(origin userSessionOrigin, sid string) (bool, error) {
+func (h *UserHost) acceptSessionIdentity(origin userSessionOrigin, sid string, probed bool, work *userNativeWork) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || !origin.currentLocked(h) {
@@ -66,7 +134,11 @@ func (h *UserHost) acceptSessionIdentity(origin userSessionOrigin, sid string) (
 	if _, known := h.sessions[origin.session]; !known && len(h.sessions) >= runtime.MaxInteractiveSessions {
 		return false, fmt.Errorf("session admission exceeds limit %d", runtime.MaxInteractiveSessions)
 	}
+	if h.sessions[origin.session] != sid {
+		h.forgetSessionLocked(origin.session)
+	}
 	h.sessions[origin.session] = sid
+	work.sid, work.probed, work.launching = sid, probed, ""
 	return true, nil
 }
 
@@ -74,9 +146,8 @@ func (h *UserHost) recordLogoff(sessionID uint32) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextSessionRequest++ // invalidate an enumeration predating this logoff
-	sid := h.sessions[sessionID]
+	sid := h.forgetSessionLocked(sessionID)
 	delete(h.sessionRequests, sessionID)
-	delete(h.sessions, sessionID)
 	delete(h.sessionObservations, sessionID)
 	return sid
 }
@@ -116,7 +187,7 @@ func (h *UserHost) acceptAdmissionRevocation(sid string) (*userInstance, bool) {
 	if revoke {
 		for session, mapped := range h.sessions {
 			if mapped == sid {
-				delete(h.sessions, session)
+				h.forgetSessionLocked(session)
 			}
 		}
 	}
@@ -130,10 +201,14 @@ func (h *UserHost) acceptLingerMutation(rec runtime.LingerRecord, enable bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.lingerRevision++
+	known, present := h.lingerRecords[rec.SID]
 	if enable {
 		h.lingerRecords[rec.SID] = rec
 	} else {
 		delete(h.lingerRecords, rec.SID)
+	}
+	if present && (!enable || known != rec) {
+		h.withdrawGrantLocked(rec.SID)
 	}
 }
 
@@ -144,15 +219,20 @@ func (h *UserHost) acceptLingerSnapshot(accepted map[string]runtime.LingerRecord
 	defer h.mu.Unlock()
 	var removed []string
 	if !h.closed {
-		for sid := range h.lingerRecords {
-			if _, present := accepted[sid]; !present {
+		previous := h.lingerRecords
+		h.lingerRecords = accepted
+		for sid, known := range previous {
+			rec, present := accepted[sid]
+			if !present {
 				removed = append(removed, sid)
 			}
+			if !present || rec != known {
+				h.withdrawGrantLocked(sid)
+			}
 		}
-		if !maps.Equal(h.lingerRecords, accepted) {
+		if !maps.Equal(previous, accepted) {
 			h.lingerRevision++
 		}
-		h.lingerRecords = accepted
 		h.lingerKnown = true
 		h.lingerError = scanError
 	}

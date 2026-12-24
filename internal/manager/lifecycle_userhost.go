@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -32,8 +33,15 @@ func (h *UserHost) acceptUserSessions(ids []uint32, epoch, revision uint64) (map
 	}
 	h.nextSessionRequest++ // even an empty snapshot supersedes older enumerations
 	requests := make(map[uint32]uint64, len(ids))
+	present := make(map[uint32]bool, len(ids))
 	for _, id := range ids {
-		if _, duplicate := requests[id]; duplicate {
+		if present[id] {
+			continue
+		}
+		present[id] = true
+		// A lookup or start in progress goes on, however long it hangs. Asking
+		// again would only take another of the few places.
+		if _, asked := h.sessionRequests[id]; asked || h.startingLocked(h.sessions[id]) {
 			continue
 		}
 		h.nextSessionRequest++
@@ -41,21 +49,21 @@ func (h *UserHost) acceptUserSessions(ids []uint32, epoch, revision uint64) (map
 		h.sessionRequests[id] = h.nextSessionRequest
 	}
 	for id := range h.sessions {
-		if _, present := requests[id]; !present {
-			delete(h.sessions, id)
+		if !present[id] {
+			h.forgetSessionLocked(id)
 		}
 	}
 	for id := range h.sessionRequests {
-		if _, present := requests[id]; !present {
+		if !present[id] {
 			delete(h.sessionRequests, id)
 		}
 	}
 	for id := range h.sessionObservations {
-		if _, present := requests[id]; !present {
+		if !present[id] {
 			delete(h.sessionObservations, id)
 		}
 	}
-	for id := range requests {
+	for id := range present {
 		if _, known := h.sessionObservations[id]; !known {
 			h.sessionObservations[id] = userSessionObservation{}
 		}
@@ -138,7 +146,7 @@ func (h *UserHost) applyUserLaunch(sid string, inst *userInstance, proc runtime.
 		}
 	} else if err != nil {
 		inst.uncertain = true
-	} else {
+	} else if !superseded {
 		inst.startedAt = now
 	}
 	return superseded
@@ -187,20 +195,20 @@ func (h *UserHost) applyUserCleanup(sid string, inst *userInstance, err error, r
 	}
 }
 
-func (h *UserHost) acceptUserShutdown() []string {
+func (h *UserHost) acceptUserShutdown() map[string]*userInstance {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sealShutdownLocked()
-	sids := make([]string, 0, len(h.bySID))
-	for sid := range h.bySID {
-		sids = append(sids, sid)
-	}
-	return sids
+	return maps.Clone(h.bySID)
 }
 
 // Caller holds h.mu. No token, profile, filesystem or process work occurs here.
 func (h *UserHost) sealShutdownLocked() {
-	h.closed = true
+	if !h.closed {
+		h.closed = true
+		h.stopBy = time.Now().Add(h.cfg.StopLimit)
+		h.endLife()
+	}
 	if d := h.idleDispatch; d != nil {
 		d.cancel()
 		select {
