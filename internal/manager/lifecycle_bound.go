@@ -144,6 +144,7 @@ func (m *Manager) runBoundStops() {
 		task := m.beginOperationTaskLocked(flight, m.operationTimeoutLocked(nil, plan), nil)
 		m.mu.Unlock()
 		if err == nil {
+			m.warnStopConflict(plan)
 			_, err = plan.ExecuteStop(task.ctx, core.StopFunc(func(ctx context.Context, name string) error {
 				return m.stopBoundMember(ctx, members[name])
 			}))

@@ -40,6 +40,7 @@ func (m *Manager) planRestartLocked(name string) (*core.Transaction, []string, *
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	m.warnStopConflict(stop)
 	origin := &restartOrigin{members: make(map[string]restartMember)}
 	roots := []string{name}
 	for _, member := range stop.Units() {

@@ -37,6 +37,26 @@ type Transaction struct {
 	roots    []string
 	jobs     map[string]*Job
 	waitsFor map[string][]string // ordering among jobs only
+	conflict *StopConflict       // stop plans only
+}
+
+// StopConflict describes the waits a stop plan ignored because its units'
+// definitions contradict each other.
+type StopConflict struct {
+	Dropped int // ignored waits
+	// The first ignored wait: Unit should have stopped after Other.
+	Unit, Other string
+	// Ordering is true for After=/Before= and false for the default that
+	// Requires=/BindsTo=/PartOf= dependents stop first.
+	Ordering bool
+}
+
+// StopConflict returns nil when every wait of the plan is honored.
+func (tx *Transaction) StopConflict() *StopConflict {
+	if tx == nil {
+		return nil
+	}
+	return tx.conflict
 }
 
 // MissingUnitError is returned when a required unit is not loaded.
@@ -69,6 +89,7 @@ func (g *Graph) PlanStart(names ...string) (*Transaction, error) {
 // (units that Requires=/BindsTo=/PartOf= a root). Forward Requires=/Wants=
 // and pure After=/Before= neighbors are not pulled. Dependents stop
 // before the units they require; After=/Before= among jobs are reversed.
+// Contradicting waits are dropped, never jobs: see StopConflict.
 func (g *Graph) PlanStop(names ...string) (*Transaction, error) {
 	if g == nil {
 		return nil, fmt.Errorf("nil graph")
@@ -105,7 +126,7 @@ func (g *Graph) PlanStop(names ...string) (*Transaction, error) {
 		tx.jobs[name] = &Job{Name: name, Kind: JobStop}
 	}
 
-	tx.waitsFor = mergeWaits(reverseWaits(tx.jobs, g), reverseRequirementWaits(tx.jobs, g))
+	tx.orderStop(reverseWaits(tx.jobs, g), reverseRequirementWaits(tx.jobs, g))
 	if err := tx.validate(); err != nil {
 		return nil, err
 	}
@@ -117,6 +138,7 @@ func (g *Graph) PlanStop(names ...string) (*Transaction, error) {
 // After= a root (transitively) are also pulled — stop everything After=
 // the root, reverse of boot. After=/Before= among jobs are reversed.
 // Missing Requires= is skipped (already gone), not a plan error.
+// Contradicting waits are dropped, never jobs: see StopConflict.
 func (g *Graph) PlanShutdown(names ...string) (*Transaction, error) {
 	return g.plan(JobStop, names...)
 }
@@ -205,7 +227,7 @@ func (g *Graph) plan(kind JobKind, names ...string) (*Transaction, error) {
 	}
 
 	if kind == JobStop {
-		tx.waitsFor = reverseWaits(tx.jobs, g)
+		tx.orderStop(reverseWaits(tx.jobs, g), nil)
 	} else {
 		for name := range tx.jobs {
 			n := g.nodes[name]
@@ -317,6 +339,52 @@ func mergeWaits(a, b map[string][]string) map[string][]string {
 		out[name] = uniqueStable(out[name])
 	}
 	return out
+}
+
+// orderStop sets the plan's waits. A stop must not fail because running units
+// and reloaded definitions disagree about order, so on a cycle the waits are
+// added again one by one, explicit ordering first, leaving out each one that
+// would close a cycle.
+func (tx *Transaction) orderStop(ordering, dependents map[string][]string) {
+	tx.waitsFor = mergeWaits(ordering, dependents)
+	names := tx.jobNames()
+	if findCycle(names, tx.waitsFor) == nil {
+		return
+	}
+	accepted := make(map[string][]string, len(names))
+	waiters := make(map[string][]string, len(names)) // accepted, reversed
+	for pass, waits := range []map[string][]string{ordering, dependents} {
+		for _, name := range names {
+			// Units that already wait for name, and name itself. Waits added
+			// for name below cannot extend this set.
+			before := map[string]bool{name: true}
+			for queue := []string{name}; len(queue) > 0; queue = queue[1:] {
+				for _, w := range waiters[queue[0]] {
+					if !before[w] {
+						before[w] = true
+						queue = append(queue, w)
+					}
+				}
+			}
+			others := cloneNames(waits[name])
+			sort.Strings(others)
+			for _, other := range others {
+				if pass == 1 && containsName(ordering[name], other) {
+					continue // already decided
+				}
+				if before[other] {
+					if tx.conflict == nil {
+						tx.conflict = &StopConflict{Unit: name, Other: other, Ordering: pass == 0}
+					}
+					tx.conflict.Dropped++
+					continue
+				}
+				accepted[name] = append(accepted[name], other)
+				waiters[other] = append(waiters[other], name)
+			}
+		}
+	}
+	tx.waitsFor = accepted
 }
 
 func (tx *Transaction) validate() error {
