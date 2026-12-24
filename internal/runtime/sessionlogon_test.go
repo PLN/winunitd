@@ -55,7 +55,7 @@ func (f *fakeSessionAPI) api() sessionLogonAPI {
 			}
 			sid, ok := f.users[id]
 			if !ok {
-				return nil, errNoSessionUser
+				return nil, ErrNoSessionUser
 			}
 			return f.handle("session "+string(rune('0'+id)), sid), nil
 		},

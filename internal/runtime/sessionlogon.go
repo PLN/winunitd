@@ -22,9 +22,9 @@ type AccountLogon interface {
 	AccountLogon() (logon string, session uint32)
 }
 
-// errNoSessionUser is a token query's answer that nobody is signed in to the
+// ErrNoSessionUser is a token query's answer that nobody is signed in to the
 // session, or that the session no longer exists.
-var errNoSessionUser = errors.New("no user is signed in to the session")
+var ErrNoSessionUser = errors.New("no user is signed in to the session")
 
 // errNoSignedInSession is the session half of a failed open when no session
 // of the account was found.
@@ -58,7 +58,7 @@ type loggedOnSession struct {
 type sessionLogonAPI struct {
 	// sessions lists active and disconnected sessions, never session 0.
 	sessions func() ([]loggedOnSession, error)
-	// token is WTSQueryUserToken; errNoSessionUser when nobody is signed in.
+	// token is WTSQueryUserToken; ErrNoSessionUser when nobody is signed in.
 	token func(id uint32) (io.Closer, error)
 	// userSID is the token's user SID, read from the token, no name lookup.
 	userSID func(tok io.Closer) (string, error)
@@ -100,7 +100,7 @@ func (api sessionLogonAPI) acquire(sid string) (tok *UserToken, id uint32, selec
 	var queryErr error
 	for _, s := range orderSessions(sessions) {
 		t, err := api.token(s.ID)
-		if errors.Is(err, errNoSessionUser) {
+		if errors.Is(err, ErrNoSessionUser) {
 			continue
 		}
 		if err != nil {
@@ -175,7 +175,7 @@ func (api sessionLogonAPI) prepare(owner *UserToken, source io.Closer) error {
 // for another reason cannot tell, and counts as signed in.
 func (api sessionLogonAPI) signedIn(id uint32, sid string) bool {
 	t, err := api.token(id)
-	if errors.Is(err, errNoSessionUser) {
+	if errors.Is(err, ErrNoSessionUser) {
 		return false
 	}
 	if err != nil {

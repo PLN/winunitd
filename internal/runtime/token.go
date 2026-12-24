@@ -99,5 +99,5 @@ func failClosed(sessionID uint32, err error) error {
 	if err == nil {
 		return fmt.Errorf("%w: session %d", ErrNoUserToken, sessionID)
 	}
-	return fmt.Errorf("%w: session %d: %v", ErrNoUserToken, sessionID, err)
+	return fmt.Errorf("%w: session %d: %w", ErrNoUserToken, sessionID, err)
 }

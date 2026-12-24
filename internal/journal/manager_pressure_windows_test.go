@@ -284,6 +284,11 @@ func runManagerPressureScenario(t *testing.T, combined, nativeDisk bool) pressur
 		}
 	}
 	if operational != nil {
+		// The record that the fault interrupts must be output, not this line.
+		wait(func() bool {
+			log, err := os.ReadFile(filepath.Join(store.Dir(), names[0]+".log"))
+			return err == nil && strings.Contains(string(log), "started: pid")
+		})
 		operational.repair, err = store.ArmOperationalPressureFault(stall, nativeDisk)
 		if err != nil {
 			t.Fatal(err)

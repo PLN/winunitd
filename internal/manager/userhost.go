@@ -311,6 +311,10 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 	current := func() bool { return origin.currentLocked(h) }
 	var err error
 	tok, err = h.cfg.QueryToken(sessionID)
+	if errors.Is(err, runtime.ErrNoSessionUser) {
+		h.clearSessionFailure(origin) // as at the sign-in screen
+		return
+	}
 	if err != nil {
 		h.recordSessionFailure(origin, "", "token-profile", err)
 		h.cfg.Logf("session %d: %v", sessionID, err)

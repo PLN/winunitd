@@ -315,8 +315,9 @@ WorkingDirectory=C:\Tools
 		if err != nil {
 			t.Fatal(err)
 		}
+		written := len(logs.Entries) // the unit's two lines and "started"
 		logs.Entries = programOutput(logs.Entries)
-		if len(logs.Entries) >= 2 {
+		if written >= 3 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -473,12 +474,12 @@ WorkingDirectory=C:\Tools
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(logs.Entries) >= 2 {
+		if len(logs.Entries) >= 3 { // the unit's two lines and "started"
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if logs == nil || len(logs.Entries) < 2 {
+	if logs == nil || len(logs.Entries) < 3 {
 		t.Fatalf("user-scope logs = %+v", logs)
 	}
 	for _, e := range logs.Entries {
@@ -515,6 +516,9 @@ WorkingDirectory=C:\Tools
 	ch := make(chan result, 1)
 	go func() {
 		got, err := m.Logs(protocol.LogsParams{Unit: "foo", Follow: true})
+		if err == nil && len(got.Entries) > 0 && len(programOutput(got.Entries)) == 0 { // "started" came first
+			got, err = m.Logs(protocol.LogsParams{Unit: "foo", Follow: true, Cursor: got.Cursor})
+		}
 		ch <- result{got, err}
 	}()
 	time.Sleep(80 * time.Millisecond)

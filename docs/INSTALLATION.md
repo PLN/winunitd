@@ -2,9 +2,10 @@
 
 This is the product MSI for WinUnit Manager. It is separate from the unsigned
 beta package in `packaging/beta`. The product UpgradeCode is
-`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.6.3` uses
-ProductCode `5350D3B8-CE46-4956-BC25-6D000C6E4322` and the release `0.6.3`.
-It upgrades the public releases `0.6.2` (ProductCode
+`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.6.4` uses
+ProductCode `6B75F611-40EC-4923-B68C-145BAE627296` and the release `0.6.4`.
+It upgrades the public releases `0.6.3` (ProductCode
+`5350D3B8-CE46-4956-BC25-6D000C6E4322`), `0.6.2` (ProductCode
 `6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8`), `0.6.1` (ProductCode
 `939F44EA-084E-46D9-8DF9-11F6E3B25A9A`), `0.6.0` (ProductCode
 `09120BB5-3A58-4A2B-B6E9-09173A441709`), `0.5.1` (ProductCode
@@ -220,7 +221,7 @@ planned outage:
 4. Keep the `winunitd` service running. Stopping it would run the affected
    shutdown, and the MSI quiesces the running manager itself.
 5. Run the upgrade with a log, for example
-   `msiexec /i winunitd-0.6.3-x64.msi /qn /norestart /L*v upgrade.log`.
+   `msiexec /i winunitd-0.6.4-x64.msi /qn /norestart /L*v upgrade.log`.
    Check `winctl capabilities` as above. The new manager starts enabled
    units. Resume the triggers you paused, start any previously running
    manual units, and verify the workloads are healthy.

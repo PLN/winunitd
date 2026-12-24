@@ -495,6 +495,11 @@ that Windows refuses (reason `configuration`), a unit whose previous process
 could not be confirmed gone, a timer or watch that cannot be armed, and a unit
 that did not start because something it `Requires` failed.
 
+One refusal is taken up again. When an `ExecStop` helper outlives its limit, the
+automatic restart is refused while the helper is still there. The restart runs
+once, as soon as the helper is gone, unless a stop, a start, the removal of the
+unit or a shutdown came first.
+
 ## Startup readiness probes
 
 Format-2 `Type=simple` services can gate activation and ordered dependents on a
