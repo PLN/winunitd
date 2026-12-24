@@ -113,7 +113,9 @@ func (m *Manager) stopUnitForShutdown(ctx, launches context.Context, name string
 	if err == nil {
 		unlock()
 	} else if ctx.Err() == nil && m.abandonLaunchInFlight(name) {
-		return ErrLaunchPending
+		// Not ErrLaunchPending itself: the launch may still return before
+		// Close, which alone decides whether one was left behind.
+		return errors.New(ErrLaunchPending.Error())
 	}
 	return m.stopUnitCtx(ctx, name)
 }
@@ -121,12 +123,13 @@ func (m *Manager) stopUnitForShutdown(ctx, launches context.Context, name string
 // abandonLaunchInFlight reports whether a cancelled start still holds the unit
 // without having a process, and marks it for Close. A start that has one is
 // ending it, which takes at most TimeoutStopSec; after the seal it launches
-// nothing any more.
+// nothing any more. A service or task that Windows runs is never abandoned: the
+// daemon job does not hold it, so only its stop ends it.
 func (m *Manager) abandonLaunchInFlight(name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := m.units[name]
-	if rt == nil || rt.proc != nil || (rt.startCancel == nil && !rt.launchAbandoned) {
+	if rt == nil || rt.proc != nil || rt.nativeTarget() || (rt.startCancel == nil && !rt.launchAbandoned) {
 		return false
 	}
 	rt.launchAbandoned = true

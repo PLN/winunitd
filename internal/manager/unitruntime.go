@@ -136,9 +136,11 @@ type refusedRestart struct {
 }
 
 // rememberRestart keeps a restart that Restart= wants for an invocation whose
-// own process is gone, when its stop helper is what still blocks it.
+// own process is gone, when its stop helper is what still blocks it. A unit
+// whose file was removed has none, also when the file returns before the helper
+// ends.
 func (rt *unitRuntime) rememberRestart(request recoveryRequest) {
-	if rt.stopHelper != nil && rt.proc == nil && !rt.stopping {
+	if rt.stopHelper != nil && rt.proc == nil && !rt.stopping && !rt.unavailable {
 		rt.refusedRestart = &refusedRestart{helper: rt.stopHelper, request: request}
 	}
 }

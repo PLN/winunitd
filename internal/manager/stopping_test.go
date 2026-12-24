@@ -3,6 +3,8 @@ package manager
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
+	"github.com/PLN/winunitd/internal/timers"
 )
 
 // stuckStartLauncher keeps the launch of one unit inside the OS, whatever its
@@ -78,6 +81,87 @@ func TestShutdownEndsWhileStartIsStuck(t *testing.T) {
 	}
 	if err := ShutdownAll(ctx, m, nil); err != nil {
 		t.Fatalf("shutdown after the launch returned: %v", err)
+	}
+}
+
+// A start that returns after the grace but before Close is over: the pass names
+// it, and nothing keeps the daemon job from being closed.
+func TestStartReturningBeforeCloseIsNotLeftBehind(t *testing.T) {
+	l := &stuckStartLauncher{stuck: "stuck.service", entered: make(chan struct{}), release: make(chan struct{})}
+	m, clock := managerWithFake(t, l, map[string]string{
+		"stuck.service": "[Unit]\nAfter=slow.service\n" + boundWorker,
+		"slow.service":  boundWorker + "TimeoutStopSec=30s\n",
+	})
+	if _, err := m.Start(context.Background(), "slow"); err != nil {
+		t.Fatal(err)
+	}
+	slow := &endingProcess{stopping: make(chan struct{}), release: make(chan struct{})}
+	m.mu.Lock()
+	rt := m.units["slow.service"]
+	slow.Process, rt.proc = rt.proc, slow
+	m.mu.Unlock()
+	started := make(chan error, 1)
+	go func() { _, err := m.Start(context.Background(), "stuck"); started <- err }()
+	<-l.entered
+	done := make(chan error, 1)
+	go func() { done <- ShutdownAll(context.Background(), m, nil) }()
+	waitCond(t, func() bool { return clock.WaitingAt(closeLaunchGrace) })
+	clock.Advance(closeLaunchGrace)
+	<-slow.stopping // ordered after the stuck unit, which was passed over
+	close(l.release)
+	waitOperationErrorCompleted(t, m, waitErr(t, started))
+	close(slow.release)
+	err := waitErr(t, done)
+	if errors.Is(err, ErrLaunchPending) || err == nil || !strings.Contains(err.Error(), "stuck.service: launch did not return") {
+		t.Fatalf("shutdown result: %v", err)
+	}
+}
+
+// lateSCM starts the service, but returns only once released.
+type lateSCM struct {
+	*fakeSCM
+	entered, release chan struct{}
+}
+
+func (s *lateSCM) Start(ctx context.Context, name string, timeout time.Duration) (runtime.SCMStatus, error) {
+	st, err := s.fakeSCM.Start(ctx, name, timeout)
+	if err == nil {
+		close(s.entered)
+		<-s.release
+	}
+	return st, err
+}
+
+// Nothing but its stop ends a service that Windows runs, so shutdown waits for
+// a start of one, however long it takes, and then stops it.
+func TestShutdownStopsServiceWhoseStartIsLate(t *testing.T) {
+	clock := timers.NewFake(time.Time{})
+	scm := &lateSCM{fakeSCM: newFakeSCM("example-worker"), entered: make(chan struct{}), release: make(chan struct{})}
+	scm.failStarts = 1 // the restart by Restart= is what runs into the shutdown
+	m := managerWithSCMClock(t, &fakeLauncher{}, scm, clock.Clock(), map[string]string{
+		"proxy.service": "[Service]\nType=scm\nServiceName=example-worker\nRestart=on-failure\nRestartSec=2s\n",
+	})
+	if _, err := m.Start(context.Background(), "proxy"); err == nil {
+		t.Fatal("the first start did not fail")
+	}
+	waitCond(t, func() bool { return clock.WaitingAt(2 * time.Second) })
+	clock.Advance(2 * time.Second)
+	<-scm.entered
+	done := make(chan error, 1)
+	go func() { done <- ShutdownAll(context.Background(), m, nil) }()
+	waitCond(t, func() bool { return clock.WaitingAt(closeLaunchGrace) })
+	clock.Advance(closeLaunchGrace)
+	select {
+	case err := <-done:
+		t.Fatalf("shutdown gave up on the service: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(scm.release)
+	if err := waitErr(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := scm.Query("example-worker"); err != nil || st.State != runtime.SCMStopped {
+		t.Fatalf("service after shutdown: %+v, %v", st, err)
 	}
 }
 
@@ -273,6 +357,45 @@ func TestRestartRefusedByStopHelperIsTakenUp(t *testing.T) {
 				t.Fatalf("launches = %v, want %v", programs, want)
 			}
 		})
+	}
+}
+
+// Removing a unit's file while its stop helper runs ends Restart= for that
+// invocation, also when a unit of that name returns before the helper ends.
+func TestRemovedUnitForgetsRestartRefusedLater(t *testing.T) {
+	l := &cooperativeLauncher{mode: "late", entered: make(chan struct{}), release: make(chan struct{})}
+	m, clock := managerWithFake(t, l, map[string]string{"work.service": cooperativeService + "Restart=always\nRestartSec=2s\n"})
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	rt := m.units["work.service"]
+	main := rt.proc.(*fakeProc)
+	m.mu.Unlock()
+	main.die(42)
+	<-l.entered
+	if err := os.Remove(filepath.Join(m.cfg.UnitsDir(), "work.service")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(4 * time.Second)
+	waitCond(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return rt.state == core.Failed && rt.proc == nil && rt.cleanup == cleanupHelper
+	})
+	writeUnit(t, m.cfg.UnitsDir(), "work.service", boundWorker)
+	if _, err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	close(l.release)
+	waitCond(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return len(m.stopHelpers) == 0 })
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rt.restartCancel != nil || rt.state != core.Failed {
+		t.Fatalf("the removed command starts again: %s/%s", rt.state, rt.sub)
 	}
 }
 
