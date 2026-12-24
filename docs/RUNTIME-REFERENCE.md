@@ -117,6 +117,10 @@ Machine status reports `unitDirectory`.
 
 `winctl status UNIT` exit codes are systemctl-shaped: **0** active, **3** loaded but inactive/failed, **4** not loaded. Transport/protocol errors keep their existing non-zero exit. Machine status (no unit) exits 0 on success.
 
+`winctl stop` and `winctl restart` exit **1** and name every unit that did not
+stop, also when only a dependent of the named unit failed to. A restart then
+still starts the units again first.
+
 Start/stop/restart replies and admitted failures include `OperationID`; unit
 status exposes `LastOperationID`. Use `winctl operation ID` to query that
 transaction's outcome independently of current unit state. The manager retains
@@ -251,7 +255,9 @@ A start in progress shows `activating/start`. A start that fails is retried
 under the same policy as a failed exit; while the unit waits it shows
 `activating/auto-restart` with the reason of the last failure. The error of an
 exit starts with the exit code, followed by any problem with `ExecStop` or the
-cleanup: `exit status 42; ExecStop: ...`. See
+cleanup: `exit status 42; ExecStop: ...`. A unit ended by a resource limit shows
+that first: `resource-limit; exit status 1`, where the code can be the one
+winunitd ended the job with. See
 [failed starts](UNIT-REFERENCE.md#failed-starts).
 
 Format 2 adds capped exponential recovery with `RestartBackoff=` and
@@ -330,6 +336,11 @@ Internal scheduler (not Task Scheduler). `OnBootSec` is since machine boot; `OnS
 
 stdout/stderr are stored under `<base-dir>\journal\<encoded-unit>.log` (system: `C:\ProgramData\winunitd\journal\`; user: `%LOCALAPPDATA%\winunitd\journal\`). Current file capped at 10 MiB with 3 rotated generations (`.log.1` … `.log.3`). Filenames percent-encode Windows-forbidden characters. The writer timer-flushes; `Sync` runs on unit exit, daemon shutdown, and rotate — not per line.
 
+A stop waits for the last output of the unit: at most 2 seconds, and at most half
+of what is left of the stop's limit. The end of the output normally comes at once;
+only a process outside the unit that still holds the output makes a stop take that
+time.
+
 Records are JSON lines with `v=4` (`continuation`, `partial`, `severity`, `session`, `userSid`, plus timestamp/unit/pid/stream/message/invocationId). Captured stdout/stderr messages are split at UTF-8 boundaries into fragments of at most 64 KiB; JSON escaping can expand the stored record. `continuation=true` joins the preceding fragment for the same invocation and stream; `partial=true` means the fragment has no terminating newline, including an unterminated final line. These fields are also exposed by the logs API.
 
 Raw stdout/stderr capture stores an empty severity: the stream and message text do not establish an application log level. Explicit supervisor diagnostics retain their supplied severity and `daemon` stream. Readers accept mixed `v=1`/`v=2`/`v=3`/`v=4` and preserve recorded values without rewriting old lines. Earlier v2/v3 captures may therefore retain their historical stdout→`info` or stderr→`err` labels. Consumers must treat an empty severity as unknown and keep stream identity separate. The field layout remains readable by previous journal readers; older readers may display fragments as separate lines.
@@ -344,9 +355,15 @@ Journal waits honor their context during capture and sync; close waits up to fiv
 winctl logs UNIT [--follow] [--since <when>]
 ```
 
-`--since` is a lower bound (RFC3339, `YYYY-MM-DD`, Go duration such as `1h`, or `1 hour ago`); a bad value is an error. `--follow` polls new lines with a cursor over the existing `logs` RPC (no streaming). `--boot` is not implemented.
+`--since` is a lower bound (RFC3339, `YYYY-MM-DD`, Go duration such as `1h`, or `1 hour ago`); a bad value is an error. `--follow` polls new lines with a cursor over the existing `logs` RPC (no streaming). `--since` chooses where the first page starts; from then on the cursor decides, however old its line has become. `--boot` is not implemented.
 
-Log responses are paginated below the 1 MiB RPC limit. `winctl logs` reads every page, including without `--follow`. API clients should request the returned `cursor` while `more` is true. A single entry too large for a response returns an explicit error. Each query has a five-second deadline, and at most four queries per store may occupy storage workers. A timed-out native read or flush retains its slot until it returns; further queries receive a capacity error when all four slots are occupied. Cancellation preserves the supplied cursor. These limits bound requests and workers; they cannot interrupt an underlying Windows filesystem call.
+Log responses are paginated below the 1 MiB RPC limit. `winctl logs` reads every page, including without `--follow`. API clients should request the returned `cursor` while `more` is true, and stop when it does not change; `winctl logs` then reports that not all lines are shown and exits 1. A single entry too large for a response returns an explicit error. Each query has a five-second deadline, and at most four queries per store may occupy storage workers. A timed-out native read or flush retains its slot until it returns; further queries receive a capacity error when all four slots are occupied. Cancellation preserves the supplied cursor. These limits bound requests and workers; they cannot interrupt an underlying Windows filesystem call.
+
+A query opens the current file and its three rotated generations together, so a
+rotation meanwhile neither fails nor hides lines. The line of the cursor is looked
+for in all of them. If it is gone, because rotation removed it or a power loss
+took it, the query resumes one minute before the time of the cursor; lines may
+then repeat.
 
 ## User managers and linger
 

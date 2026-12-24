@@ -196,6 +196,10 @@ status or snapshot path.
 
 The current file rotates before a write would pass 256 KiB, keeping one
 previous generation beside it. Both names stay inside the daemon directory.
+While another program keeps a full file from being rotated, new records are
+refused and counted in `daemonLogErrors`, and the rotation is tried again. A last
+line that was cut off by a crash is closed when the file is opened, so the next
+record starts on its own line.
 The writer syncs when the queue drains and again on close. A crash can drop
 records accepted after the last successful sync.
 Shutdown asks the writer to drain only after native cleanup has been joined,
@@ -215,9 +219,24 @@ conflict](#stop-order-conflicts), and appears in the Application log as event
 1006. A reason the log would omit is replaced by a short one that points to
 `winctl status`, which always has the full text.
 
-An `ExecStop` launch that Windows never answers does not hold the manager. Once
-units and user managers have stopped, the manager waits five seconds more for
-it, records `<unit>: ExecStop launch did not return` and ends.
+Three things that Windows may never answer do not hold the stop of the manager:
+
+- **A start that has no process yet.** The stop cancels it and waits five seconds,
+  once for all such starts together. It then records `<unit>: launch did not
+  return` and stops the other units. A process that still appears ends with the
+  manager. A start that already has a process ends it and keeps its own limit. A
+  `Type=scm` or `Type=scheduled-task` start is waited for within the whole stop
+  limit, because Windows and not the manager owns what it starts.
+- **An `ExecStop` launch.** Once units and user managers have stopped, the manager
+  waits five seconds more for it, records `<unit>: ExecStop launch did not return`
+  and ends.
+- **Closing the control endpoints.** That takes at most five seconds for both.
+  An endpoint that is still open then is recorded, but does not by itself make the
+  service end with an error.
+
+One wait is not bounded this way: a `BindsTo` stop that was already waiting for a
+start inside Windows when the shutdown began
+([#64](https://github.com/PLN/winunitd/issues/64)).
 
 ### Restart budget and timer storage
 
@@ -488,6 +507,11 @@ membership and ordering. Reloading away `PartOf`, `Requires` or `BindsTo` cannot
 remove a running invocation from its original stop scope. A restart's new launch
 phase uses the accepted replacement configuration. Stopped, fully released
 records use current definitions when planning a later operation.
+
+The outcome of a stop names every unit that failed to stop, not only the one that
+was asked for. A restart starts the units again even if a dependent failed to
+stop, and then reports it. Cancelling a restart while a dependent is still
+stopping leaves the units that did stop `inactive`.
 
 ### Stop order conflicts
 

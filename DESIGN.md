@@ -127,7 +127,13 @@ Stop uses a deadline shared across the operation's phases:
 1. Suppress automatic recovery and cancel readiness/trigger activity for the affected scope.
 2. Run configured `ExecStop` under the workload's identity and captured configuration, for a `User=` invocation in the account session it already has. It has its own tracked helper job and remaining deadline; it cannot obtain additional privilege through the system manager.
 3. Wait for the workload to exit within the remaining graceful budget. If no cooperative stop is configured, use documented forced-stop behavior immediately.
-4. Force termination of the owned job, wait for confirmation within the overall budget, and bound capture finalization.
+4. Force termination of the owned job, wait for confirmation within the overall budget, and bound capture finalization. The readers of the output get at most two seconds of it, and at most half of what is left.
+
+At shutdown a cancelled start that has no process yet gets one grace of five
+seconds, shared by all such starts, because the Windows call that creates a process
+as another account can block for good. The manager then records it and goes on. It
+leaves the root job open, so a process that still appears ends with the manager.
+Starts of native targets are never abandoned: no job of the manager holds them.
 
 Cleanup obligations are tracked independently for workload, notification, watch
 and stop-helper resources. Completion of one helper/process cannot clear another
