@@ -330,6 +330,19 @@ Weight and quota cannot both be set. Job Objects have no I/O-priority class; a f
 
 **`Type=scheduled-task`** — system-manager proxy for an existing Task Scheduler task (`TaskName=` required, e.g. `\Backups\LegacyBackup`). Native `.timer` is preferred for new schedules; this type is legacy interop. Maps IRegisteredTask.Run / Stop / State to ActiveState. Same constraints as `Type=scm` (no process ownership, no watchdog; `Restart=` on start failure only). Invalid in a user unit. Does not create or edit the task definition (not `import-task`).
 
+A start of a task succeeds once Windows shows the task running, or shows that it has
+run and ended. How it ended does not matter for the start: the result goes to the log
+of the unit, and the unit is then inactive. So a short task runs once.
+
+- Results of the forms `0x8004xxxx` and `0x8007xxxx` count as errors of Windows. A
+  program that does not exist fails the start at once, with the text of Windows:
+  `The system cannot find the file specified. (0x80070002)`.
+- A run that Windows accepts but does not start, such as a task of an account that is
+  not signed in, fails after `TimeoutStartSec=` with `accepted the run but was not seen
+  running`.
+- `Restart=` applies only when Windows refused the run or the start never got its
+  turn. Once Windows has accepted a run, nothing repeats it.
+
 After=/Requires=/Wants= work so a native unit can wait until the proxy reports running.
 
 ### Companion units
@@ -344,9 +357,9 @@ Path, registry and event-log companions start `foo.service` by basename and do n
 
 ### Timers
 
-Internal scheduler (not Task Scheduler). `OnBootSec` is since machine boot; `OnStartupSec` is since this winunitd instance. A `foo.timer` activates `foo.service` when `Unit=` is omitted.
+Internal scheduler (not Task Scheduler). `OnBootSec` is since machine boot and runs once per boot; `OnStartupSec` is since this winunitd instance; `OnUnitActiveSec` is since the last successful start of the target. A `foo.timer` activates `foo.service` when `Unit=` is omitted. See [clock domains](OPERATIONS.md#timer-delivery-and-clock-domains) for what repeats a run and what does not.
 
-`winctl list-timers` / `status` show next/last elapse when a timer is active. Calendar `Next` is recomputed after a wall-clock jump (`Engine.ClockChanged`, driven by SCM `SERVICE_CONTROL_TIMECHANGE` and `SERVICE_CONTROL_POWEREVENT` / `PBT_APMRESUMEAUTOMATIC`). Console mode has no `WM_TIMECHANGE` window; a 30s poll is the fallback. Timer last-run state lives under `<base-dir>\runtime\timers\`.
+`winctl list-timers` / `status` show next/last elapse when a timer is active, and why its last activation failed. Calendar `Next` is recomputed after a wall-clock jump (`Engine.ClockChanged`, driven by SCM `SERVICE_CONTROL_TIMECHANGE` and `SERVICE_CONTROL_POWEREVENT` / `PBT_APMRESUMEAUTOMATIC`). Console mode has no `WM_TIMECHANGE` window; a 30s poll is the fallback. Timer last-run state lives under `<base-dir>\runtime\timers\`.
 
 ## Journal and logs
 
@@ -419,7 +432,9 @@ boot work.
 
 Each user manager watches WTS for its SID and starts builtin `graphical-session.target` while that SID has a suitable interactive session (Inactive when none, including linger-without-session). `RequiresInteractiveSession=yes` skips that unit when no suitable interactive session exists (SessionMode is not implemented).
 
-Administrators can `winctl enable-linger <user>` on the system pipe (not `--user`). Linger state is a tiny record at `<base-dir>\linger\<SID>` (not an NTFS symlink). At boot, lingering user managers start with no session. Last logoff does not kill a lingering manager; `disable-linger` kills it if no admitted session remains. Non-admin enable-linger fails closed.
+Administrators can `winctl enable-linger <user>` on the system pipe (not `--user`). Linger state is a tiny record at `<base-dir>\linger\<SID>` (not an NTFS symlink). At boot, lingering user managers start with no session. Last logoff does not stop a lingering manager; `disable-linger` stops it if no admitted session remains. Non-admin enable-linger fails closed.
+
+A user manager is [asked to stop](OPERATIONS.md#how-a-user-manager-stops) before it is terminated, so `ExecStop=` of user units runs.
 
 If linger is enabled while the user's interactive manager runs, that manager
 keeps running until sign-out. Then a headless manager replaces it and starts the

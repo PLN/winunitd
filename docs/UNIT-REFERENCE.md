@@ -370,7 +370,7 @@ outside the core beta guarantee; passing `verify` is not a qualification claim.
 | Service: `IoPriority` | idle, low, normal, high; failure applying it fails activation |
 | Service: `ServiceName` | Required by Type=scm; proxy for an existing system service, not its installation |
 | Service: `TaskName` | Required by Type=scheduled-task; proxy for an existing task, not its definition |
-| Timer: `OnBootSec`, `OnStartupSec`, `OnUnitActiveSec` | Duration triggers; omitted triggers disabled |
+| Timer: `OnBootSec`, `OnStartupSec`, `OnUnitActiveSec` | Duration triggers; omitted triggers disabled. `OnBootSec` runs once per Windows boot |
 | Timer: `OnCalendar` | Repeatable calendar expressions, e.g. daily, Mon..Fri 03:00, or *-*-* 12:30:00 |
 | Timer: `Persistent` | Default no; persisted scheduling is experimental and not crash-safe delivery |
 | Timer: `Unit` | Activated unit; defaults to same basename .service |

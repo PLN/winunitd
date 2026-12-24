@@ -134,6 +134,14 @@ seconds, shared by all such starts, because the Windows call that creates a proc
 as another account can block for good. The manager then records it and goes on. It
 leaves the root job open, so a process that still appears ends with the manager.
 Starts of native targets are never abandoned: no job of the manager holds them.
+The logon and the creation of a user manager get the same grace.
+
+A user manager is asked to stop before it is terminated, with an event that SYSTEM
+creates while the process is still suspended and that only SYSTEM can set. Its
+units get a shorter time than the manager, so that it can record what failed. A
+shutdown asks all user managers first and then waits against one deadline. The
+termination of the job always follows, also after a clean exit: it confirms that the
+process tree has ended.
 
 Cleanup obligations are tracked independently for workload, notification, watch
 and stop-helper resources. Completion of one helper/process cannot clear another

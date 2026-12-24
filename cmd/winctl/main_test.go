@@ -65,8 +65,8 @@ func TestRunVersion(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("%s stdout=%q want %q", flag, out.String(), want)
 		}
-		if version.Version != "0.6.4" {
-			t.Fatalf("version.Version = %q, want 0.6.4", version.Version)
+		if version.Version != "0.6.5" {
+			t.Fatalf("version.Version = %q, want 0.6.5", version.Version)
 		}
 	}
 	var out, errb bytes.Buffer
