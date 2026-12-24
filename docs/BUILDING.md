@@ -118,9 +118,10 @@ Runtime defect reproductions and identity-specific test requirements remain docu
 
 ## Third-party notices
 
-`THIRD-PARTY-NOTICES.txt` carries the licence of `go-winio` for redistribution.
-`tools/build` reads it from the module it has just compiled in, under the name
-and version of that module. `go.sum` authenticates the module and the build
-manifest records its hash. Manifests up to 0.6.3 also had `third_party_sha256`,
+`THIRD-PARTY-NOTICES.txt` carries the licences of what is compiled into the
+programs: Go with its standard library, `go-winio` and `golang.org/x/sys`.
+`tools/build` reads them from the toolchain and the modules it has just used,
+under their names and versions. `go.sum` authenticates the modules and the build
+manifest records the hash of the file. Manifests up to 0.6.3 also had `third_party_sha256`,
 the hash of the patched copy that was in this repository until then; see the
 [pipe-listener decision](PIPE-LISTENER-DECISION.md).

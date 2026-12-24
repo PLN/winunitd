@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
@@ -129,7 +130,7 @@ func run() error {
 		m.Artifacts = append(m.Artifacts, artifact{Name: file, SHA256: digest(data), Size: len(data)})
 	}
 
-	notice, err := moduleNotice(goexe, "github.com/Microsoft/go-winio")
+	notice, err := notices(goexe, want)
 	if err != nil {
 		return err
 	}
@@ -148,24 +149,49 @@ func run() error {
 	return nil
 }
 
-// moduleNotice returns the licence of a module the build has just used, headed
-// by the module's name and version.
-func moduleNotice(goexe, module string) ([]byte, error) {
-	cmd := exec.Command(goexe, "list", "-m", "-json", module)
-	cmd.Env = buildEnv(os.Environ(), runtime.GOOS, runtime.GOARCH)
-	data, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list -m %s: %w", module, err)
+// notices returns the licences of everything compiled into the programs, each
+// headed by its name and version: Go with its standard library, and the modules.
+func notices(goexe, goVersion string) ([]byte, error) {
+	query := func(args ...string) (string, error) {
+		cmd := exec.Command(goexe, args...)
+		cmd.Env = buildEnv(os.Environ(), runtime.GOOS, runtime.GOARCH)
+		data, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		}
+		return strings.TrimSpace(string(data)), nil
 	}
-	var m struct{ Version, Dir string }
-	if err := json.Unmarshal(data, &m); err != nil {
+	var all bytes.Buffer
+	add := func(title, dir string) error {
+		licence, err := os.ReadFile(filepath.Join(dir, "LICENSE"))
+		if err != nil {
+			return err
+		}
+		if all.Len() > 0 {
+			all.WriteString("\n" + strings.Repeat("-", 72) + "\n\n")
+		}
+		all.WriteString(title + "\n\n")
+		all.Write(bytes.ReplaceAll(licence, []byte("\r\n"), []byte("\n")))
+		return nil
+	}
+	root, err := query("env", "GOROOT")
+	if err != nil {
 		return nil, err
 	}
-	licence, err := os.ReadFile(filepath.Join(m.Dir, "LICENSE"))
-	if err != nil {
+	if err := add("Go "+strings.TrimPrefix(goVersion, "go"), root); err != nil {
 		return nil, err
 	}
-	return append([]byte(module+" "+m.Version+"\n\n"), licence...), nil
+	for _, module := range []string{"github.com/Microsoft/go-winio", "golang.org/x/sys"} {
+		found, err := query("list", "-m", "-f", "{{.Version}} {{.Dir}}", module)
+		if err != nil {
+			return nil, err
+		}
+		version, dir, _ := strings.Cut(found, " ")
+		if err := add(module+" "+version, dir); err != nil {
+			return nil, err
+		}
+	}
+	return all.Bytes(), nil
 }
 
 // checkEmbeddedRevision requires the VCS revision that the Go toolchain
