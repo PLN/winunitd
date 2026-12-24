@@ -2,13 +2,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,18 +28,17 @@ type artifact struct {
 }
 
 type manifest struct {
-	Version        string     `json:"version"`
-	Schema         int        `json:"schema"`
-	Commit         string     `json:"commit"`
-	Dirty          bool       `json:"dirty"`
-	Go             string     `json:"go"`
-	GOOS           string     `json:"goos"`
-	GOARCH         string     `json:"goarch"`
-	CGO            bool       `json:"cgo"`
-	GoModHash      string     `json:"go_mod_sha256"`
-	GoSumHash      string     `json:"go_sum_sha256"`
-	ThirdPartyHash string     `json:"third_party_sha256"`
-	Artifacts      []artifact `json:"artifacts"`
+	Version   string     `json:"version"`
+	Schema    int        `json:"schema"`
+	Commit    string     `json:"commit"`
+	Dirty     bool       `json:"dirty"`
+	Go        string     `json:"go"`
+	GOOS      string     `json:"goos"`
+	GOARCH    string     `json:"goarch"`
+	CGO       bool       `json:"cgo"`
+	GoModHash string     `json:"go_mod_sha256"`
+	GoSumHash string     `json:"go_sum_sha256"`
+	Artifacts []artifact `json:"artifacts"`
 }
 
 func main() {
@@ -97,11 +96,7 @@ func run() error {
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	thirdPartyHash, err := hashTree("third_party/go-winio")
-	if err != nil {
-		return err
-	}
-	m := manifest{Schema: 2, Version: *releaseVersion, ThirdPartyHash: thirdPartyHash, Commit: commit, Dirty: status != "", Go: want,
+	m := manifest{Schema: 2, Version: *releaseVersion, Commit: commit, Dirty: status != "", Go: want,
 		GOOS: *goos, GOARCH: *arch, GoModHash: modHash, GoSumHash: sumHash}
 	names := []string{"winunitd", "winunitd-helper", "winctl", "winunit-notify"}
 	args := []string{"build", "-trimpath", "-buildvcs=true", "-ldflags", "-X github.com/PLN/winunitd/internal/version.Version=" + *releaseVersion, "-o", *out}
@@ -135,11 +130,10 @@ func run() error {
 		m.Artifacts = append(m.Artifacts, artifact{Name: file, SHA256: digest(data), Size: len(data)})
 	}
 
-	notice, err := os.ReadFile("third_party/go-winio/LICENSE")
+	notice, err := notices(goexe, want)
 	if err != nil {
 		return err
 	}
-	notice = append([]byte("github.com/Microsoft/go-winio v0.6.2 (locally patched)\n\n"), notice...)
 	if err := os.WriteFile(filepath.Join(*out, "THIRD-PARTY-NOTICES.txt"), notice, 0o644); err != nil {
 		return err
 	}
@@ -153,6 +147,59 @@ func run() error {
 	}
 	fmt.Printf("Built %d artifacts for %s/%s with %s (dirty=%t)\n", len(m.Artifacts), m.GOOS, m.GOARCH, m.Go, m.Dirty)
 	return nil
+}
+
+// notices returns the licences of everything compiled into the programs, each
+// headed by its name and version: Go with its standard library, and the modules.
+func notices(goexe, goVersion string) ([]byte, error) {
+	query := func(args ...string) ([]byte, error) {
+		cmd := exec.Command(goexe, args...)
+		cmd.Env = buildEnv(os.Environ(), runtime.GOOS, runtime.GOARCH)
+		data, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		}
+		return data, nil
+	}
+	var all bytes.Buffer
+	add := func(title, dir string) error {
+		licence, err := os.ReadFile(filepath.Join(dir, "LICENSE"))
+		if err != nil {
+			return err
+		}
+		if all.Len() > 0 {
+			all.WriteString("\n" + strings.Repeat("-", 72) + "\n\n")
+		}
+		all.WriteString(title + "\n\n")
+		all.Write(bytes.ReplaceAll(licence, []byte("\r\n"), []byte("\n")))
+		return nil
+	}
+	root, err := query("env", "GOROOT")
+	if err != nil {
+		return nil, err
+	}
+	if err := add("Go "+strings.TrimPrefix(goVersion, "go"), strings.TrimSpace(string(root))); err != nil {
+		return nil, err
+	}
+	for _, module := range []string{"github.com/Microsoft/go-winio", "golang.org/x/sys"} {
+		// A build for another target may not have needed the module; this
+		// fetches it then, and always reports its directory.
+		found, err := query("mod", "download", "-json", module)
+		if err != nil {
+			return nil, err
+		}
+		var m struct{ Version, Dir string }
+		if err := json.Unmarshal(found, &m); err != nil {
+			return nil, err
+		}
+		if m.Dir == "" {
+			return nil, fmt.Errorf("no source directory for %s", module)
+		}
+		if err := add(module+" "+m.Version, m.Dir); err != nil {
+			return nil, err
+		}
+	}
+	return all.Bytes(), nil
 }
 
 // checkEmbeddedRevision requires the VCS revision that the Go toolchain
@@ -229,34 +276,4 @@ func buildEnv(env []string, goos, arch string) []string {
 		result = append(result, e)
 	}
 	return append(result, "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOFLAGS=", "GOEXPERIMENT=", "GOAMD64=v1", "GOARM64=v8.0", "GOWORK=off")
-}
-
-// WalkDir sorts names; slash paths and content hashes make this host-independent.
-func hashTree(root string) (string, error) {
-	h := sha256.New()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("non-regular dependency file")
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		sum, err := hashFile(path)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(h, "%s\x00%s\n", filepath.ToSlash(rel), sum)
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

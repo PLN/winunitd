@@ -27,7 +27,7 @@ Type=simple
 ExecStart=C:\Tools\foo.exe
 WorkingDirectory=C:\Tools
 Restart=always
-RestartSec=5s
+RestartSec=7s
 `,
 	})
 	if _, err := m.Start(context.Background(), "foo"); err != nil {
@@ -35,7 +35,7 @@ RestartSec=5s
 	}
 	launch.releaseExits()
 	waitSub(t, m, "foo.service", core.SubAutoRestart)
-	advanceWait(t, fk, 5*time.Second)
+	advanceRestart(t, fk, 7*time.Second)
 	waitCond(t, func() bool { return launch.nstarts() >= 2 })
 }
 
@@ -74,7 +74,7 @@ Type=simple
 ExecStart=C:\Tools\foo.exe
 WorkingDirectory=C:\Tools
 Restart=on-failure
-RestartSec=5s
+RestartSec=7s
 `,
 	})
 	if _, err := m.Start(context.Background(), "foo"); err != nil {
@@ -82,7 +82,7 @@ RestartSec=5s
 	}
 	launch.releaseExits()
 	waitSub(t, m, "foo.service", core.SubAutoRestart)
-	advanceWait(t, fk, 5*time.Second)
+	advanceRestart(t, fk, 7*time.Second)
 	waitCond(t, func() bool { return launch.nstarts() >= 2 })
 }
 
@@ -139,7 +139,7 @@ RestartSec=1s
 	}
 	launch.releaseExits()
 	waitSub(t, m, "foo.service", core.SubAutoRestart)
-	waitCond(t, fk.Waiting)
+	waitCond(t, func() bool { return fk.WaitingAt(time.Second) })
 	if atEpsilon {
 		fk.Advance(time.Millisecond)
 	}
@@ -211,9 +211,7 @@ Restart=no
 	}
 	launch.releaseExits()
 	waitSub(t, m, "web.service", core.SubAutoRestart)
-	// Distinguish the recovery timer from the five-second cleanup deadline.
-	waitCond(t, func() bool { return fk.WaitingAt(7 * time.Second) })
-	fk.Advance(7 * time.Second)
+	advanceRestart(t, fk, 7*time.Second)
 	waitCond(t, func() bool {
 		nweb := 0
 		for _, name := range launch.units() {

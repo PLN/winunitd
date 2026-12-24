@@ -420,7 +420,7 @@ func TestMutableDataOutsideFileComponents(t *testing.T) {
 	if strings.Count(wxs, "<File ") != len(packagePayloadPaths()) {
 		t.Fatalf("file component count = %d", strings.Count(wxs, "<File "))
 	}
-	for _, id := range []string{"WinunitdExeFile", "WinctlExeFile", "NotifyExeFile", "LicenseFile", "NoticesFile", "InstallDocFile", "UnitReferenceFile", "ExampleServiceFile", "ExampleTargetFile", "ExampleReadmeFile"} {
+	for _, id := range []string{"WinunitdExeFile", "HelperExeFile", "WinctlExeFile", "NotifyExeFile", "LicenseFile", "NoticesFile", "InstallDocFile", "UnitReferenceFile", "ExampleServiceFile", "ExampleTargetFile", "ExampleReadmeFile"} {
 		if !strings.Contains(wxs, `Id="`+id+`"`) {
 			t.Fatalf("missing package file %s", id)
 		}

@@ -2,7 +2,7 @@
 
 ## Pinned toolchain
 
-Build with Go **1.27.5**, recorded in `.go-version` and the `toolchain` directive. The module's Go **1.26.0** directive is its dependency/language minimum, not the compiler selected for qualification. The `golang.org/x/sys v0.49.0` dependency requires that minimum. CI reads `.go-version`, disables automatic toolchain switching after setup, and uses full commit pins for checkout, setup-go, and artifact upload.
+Build with Go **1.27.5**, recorded in `.go-version` and the `toolchain` directive. The module's Go **1.26.0** directive is its dependency/language minimum, not the compiler selected for qualification. The `golang.org/x/sys v0.51.0` dependency requires that minimum. CI reads `.go-version`, disables automatic toolchain switching after setup, and uses full commit pins for checkout, setup-go, and artifact upload.
 
 From the repository root:
 
@@ -116,16 +116,12 @@ Commit `40858a8` fixes compiler inputs to LF through `.gitattributes`. All lanes
 
 Runtime defect reproductions and identity-specific test requirements remain documented in [R0-BASELINE.md](R0-BASELINE.md). The compiler/dependency update does not close those runtime defects or replace installer/session qualification.
 
-## Locally patched pipe dependency
+## Third-party notices
 
-See [third-party maintenance](../third_party/README.md). Build manifest schema 2
-adds `third_party_sha256`: SHA256 of the dependency's sorted relative slash paths,
-a NUL separator, each file's lowercase SHA256, and a newline per file. It covers
-all replacement bytes because go.sum cannot authenticate a local replacement.
-The artifacts include the upstream MIT notice for redistribution.
-
-Run the nested-module regressions explicitly on Windows:
-
-```powershell
-go -C third_party/go-winio test -race -run 'TestConsumedCloseOverridesConnectionResult|TestConnectionErrorWithoutClosePreserved' -count 100 -timeout 60s .
-```
+`THIRD-PARTY-NOTICES.txt` carries the licences of what is compiled into the
+programs: Go with its standard library, `go-winio` and `golang.org/x/sys`.
+`tools/build` reads them from the toolchain and the modules it has just used,
+under their names and versions. `go.sum` authenticates the modules and the build
+manifest records the hash of the file. Manifests up to 0.6.3 also had `third_party_sha256`,
+the hash of the patched copy that was in this repository until then; see the
+[pipe-listener decision](PIPE-LISTENER-DECISION.md).

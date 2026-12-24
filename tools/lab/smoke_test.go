@@ -12,7 +12,7 @@ import (
 
 func TestArtifactAdmission(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	for _, scenario := range []string{"valid", "valid-v2", "missing-notice", "missing-helper", "missing-source-hash", "dirty", "wrong-commit", "changed-bytes", "path-traversal", "missing-artifact", "duplicate"} {
+	for _, scenario := range []string{"valid", "valid-v2", "missing-notice", "missing-helper", "dirty", "wrong-commit", "changed-bytes", "path-traversal", "missing-artifact", "duplicate"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			artifacts := []map[string]any{}
@@ -25,12 +25,8 @@ func TestArtifactAdmission(t *testing.T) {
 			}
 			m := map[string]any{"schema": 1, "commit": commit, "dirty": false, "goos": "windows", "goarch": "amd64"}
 
-			if scenario == "valid-v2" || scenario == "missing-notice" || scenario == "missing-helper" || scenario == "missing-source-hash" {
+			if scenario == "valid-v2" || scenario == "missing-notice" || scenario == "missing-helper" {
 				m["schema"] = 2
-				m["third_party_sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte("source fixture")))
-				if scenario == "missing-source-hash" {
-					delete(m, "third_party_sha256")
-				}
 				for name, missing := range map[string]string{"winunitd-helper.exe": "missing-helper", "THIRD-PARTY-NOTICES.txt": "missing-notice"} {
 					if scenario == missing {
 						continue
