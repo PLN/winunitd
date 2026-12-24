@@ -1138,6 +1138,9 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		if u.Last != "" {
 			fmt.Fprintf(c.stdout, "       Last: %s\n", u.Last)
 		}
+		if u.TimerLastFailure != "" {
+			fmt.Fprintf(c.stdout, "Last activation failed: %s; %s\n", localTime(u.TimerLastFailureAt), u.TimerLastFailure)
+		}
 		if u.LogEvictedFiles != 0 {
 			fmt.Fprintf(c.stdout, "    Journal: %d old files, %d bytes removed (manager lifetime)\n", u.LogEvictedFiles, u.LogEvictedBytes)
 		}
@@ -1232,6 +1235,9 @@ func (c *cli) printListTimers(got *protocol.ListTimersResult) int {
 		}
 		if a := u.Activation; a != nil {
 			fmt.Fprintf(c.stdout, "  activation: %s; %s\n", a.ID, a.Result)
+		}
+		if u.TimerLastFailure != "" {
+			fmt.Fprintf(c.stdout, "  last activation failed: %s; %s\n", localTime(u.TimerLastFailureAt), u.TimerLastFailure)
 		}
 	}
 	return 0

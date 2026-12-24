@@ -74,6 +74,7 @@ type armed struct {
 	firing       bool
 	retry        *pendingRetry
 	token        uint64
+	at           time.Time // of the arm, however long its state takes to load
 	spec         Spec
 	rt           Runtime
 	next         time.Time
@@ -89,7 +90,7 @@ func NewEngine(clk Clock, store *Store, fire FireFunc) *Engine {
 		clk.Now = time.Now
 	}
 	if clk.SinceBoot == nil {
-		clk.SinceBoot = platformSinceBoot
+		clk.SinceBoot, clk.BootID = platformSinceBoot, platformBootID()
 	}
 	if clk.Startup.IsZero() {
 		clk.Startup = clk.Now()
@@ -343,8 +344,8 @@ func (e *Engine) consumeLocked(due dueTimer, actual time.Time) {
 	if a.retry != nil {
 		event = a.retry.event
 		a.retry = nil
+		consumeRun(a.spec, &a.rt, e.clk, actual)
 		if event.ActivationID != "" {
-			a.rt.LastActual = actual
 			a.rt.Activation.Actual = actual
 		}
 	} else {
@@ -520,10 +521,14 @@ func (e *Engine) Arm(spec Spec) uint64 {
 	}
 	e.nextArm++
 	if a, ok := e.armed[spec.Name]; ok {
-		a.token = e.nextArm
+		a.token, a.at = e.nextArm, e.clk.now()
 		a.firing = false
 		a.retry = nil
+		if a.spec.Unit != spec.Unit {
+			a.rt.LastUnitActive = time.Time{} // of the previous target
+		}
 		a.spec = spec
+		a.noteUnitActiveAt()
 		if a.storageError != "" || a.rt.Activation.Result == "pending" {
 			a.storageError = ""
 			a.loading = true
@@ -537,7 +542,8 @@ func (e *Engine) Arm(spec Spec) uint64 {
 		e.kickLocked()
 		return a.token
 	}
-	a := &armed{spec: spec, token: e.nextArm}
+	a := &armed{spec: spec, token: e.nextArm, at: e.clk.now()}
+	a.noteUnitActiveAt()
 	e.armed[spec.Name] = a
 	if e.store != nil && (e.store.dir != "" || e.store.load != nil) {
 		a.loading = true
@@ -550,6 +556,12 @@ func (e *Engine) Arm(spec Spec) uint64 {
 	e.rescheduleLocked(a)
 	e.kickLocked()
 	return a.token
+}
+
+func (a *armed) noteUnitActiveAt() {
+	if at := a.spec.UnitActiveAt; at.After(a.rt.LastUnitActive) {
+		a.rt.LastUnitActive = at
+	}
 }
 
 // Disarm stops a timer. Persistent last-run times stay on disk.
@@ -586,7 +598,7 @@ func (e *Engine) Retain(keep map[string]bool) {
 }
 
 // UnitActive records that the activated unit last became active, for
-// OnUnitActiveSec.
+// OnUnitActiveSec. A timer without one keeps it too: an edit can add it.
 func (e *Engine) UnitActive(unit string, when time.Time) {
 	if e == nil || unit == "" {
 		return
@@ -598,12 +610,14 @@ func (e *Engine) UnitActive(unit string, when time.Time) {
 	defer e.mu.Unlock()
 	changed := false
 	for _, a := range e.armed {
-		if a.spec.Unit != unit || !a.spec.OnUnitActiveSecSet {
+		if a.spec.Unit != unit {
 			continue
 		}
 		a.rt.LastUnitActive = when
-		e.rescheduleLocked(a)
-		changed = true
+		if a.spec.OnUnitActiveSecSet {
+			e.rescheduleLocked(a)
+			changed = true
+		}
 	}
 	if changed {
 		e.kickLocked()
@@ -613,6 +627,16 @@ func (e *Engine) UnitActive(unit string, when time.Time) {
 // RecordResult stores last successful execution after the activated unit
 // start attempt.
 func (e *Engine) RecordResult(event Fire, success bool) {
+	e.recordResult(event, success, success)
+}
+
+// RecordSkip stores an activation whose unit did not run because a condition
+// was not met. That is a success, but OnBootSec has not had its run.
+func (e *Engine) RecordSkip(event Fire) {
+	e.recordResult(event, true, false)
+}
+
+func (e *Engine) recordResult(event Fire, success, ran bool) {
 	name := event.Name
 	if e == nil || name == "" {
 		return
@@ -639,6 +663,9 @@ func (e *Engine) RecordResult(event Fire, success bool) {
 	}
 	if success {
 		rt.LastSuccess = e.clk.now()
+		if ran && e.clk.BootID != 0 {
+			rt.Boot = BootRecord{ID: e.clk.BootID, Unit: event.Unit, Delivered: rt.FiredBoot, Active: rt.LastUnitActive}
+		}
 	}
 	e.storageWork.Add(1)
 	e.mu.Unlock()
@@ -647,6 +674,7 @@ func (e *Engine) RecordResult(event Fire, success bool) {
 		e.mu.Lock()
 		if e.running && e.armed[name] == a && a.token == event.Token && (event.ActivationID == "" || a.rt.Activation.ID == event.ActivationID) {
 			a.rt.LastSuccess = rt.LastSuccess
+			a.rt.Boot = rt.Boot
 			a.rt.Activation = rt.Activation
 			a.retry = nil
 		}

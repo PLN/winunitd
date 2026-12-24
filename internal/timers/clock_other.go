@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+func platformBootID() uint32 { return 0 }
+
 func platformSinceBoot() time.Duration {
 	data, err := os.ReadFile("/proc/uptime")
 	if err != nil {

@@ -65,7 +65,8 @@ type unitRuntime struct {
 	health            string
 	probeFailures     int
 	history           unitHistory
-	startedSeq        uint64 // the last daemon-log record before the last successful start
+	startedSeq        uint64    // the last daemon-log record before the last successful start
+	lastActive        time.Time // last successful start of a service, for a timer armed after it
 }
 
 // ownedUnit selects the definition that controls an existing invocation. Unit

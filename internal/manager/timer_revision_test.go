@@ -38,11 +38,17 @@ func TestStoppedTimerCannotLaunchQueuedCompanion(t *testing.T) {
 	if _, err := m.Stop("input.timer"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.Start(context.Background(), "input.timer"); err != nil {
+		t.Fatal(err)
+	}
 	release()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("queued callback did not finish")
+	}
+	if st, err := m.Status("input.timer"); err != nil || st.Unit.TimerLastFailure != "" {
+		t.Fatalf("new arm shows the failure of the stopped one: %+v, %v", st.Unit, err)
 	}
 	if len(launch.specs()) != 0 {
 		t.Fatal("stopped source launched a queued companion")
