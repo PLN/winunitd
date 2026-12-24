@@ -132,3 +132,42 @@ func TestHostStopDuringInitializationRejectsLateReady(t *testing.T) {
 		}
 	}
 }
+
+// Whoever sends the service a control waits until it is taken, also during a
+// stop that lasts minutes.
+func TestHostTakesControlsWhileStopping(t *testing.T) {
+	stopping, end := make(chan struct{}), make(chan struct{})
+	h := &host{run: func(ctx context.Context) error {
+		<-ctx.Done()
+		close(stopping)
+		<-end
+		return nil
+	}}
+	requests, changes := make(chan svc.ChangeRequest), make(chan svc.Status, 32)
+	done := make(chan struct{})
+	go func() { h.Execute(nil, requests, changes); close(done) }()
+	send := func(cmd svc.Cmd) {
+		t.Helper()
+		select {
+		case requests <- svc.ChangeRequest{Cmd: cmd}:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("control %d was not taken", cmd)
+		}
+	}
+	send(svc.Stop)
+	<-stopping
+	for len(changes) > 0 {
+		<-changes
+	}
+	send(svc.SessionChange)
+	send(svc.Interrogate)
+	if status := nextServiceStatus(t, changes); status.State != svc.StopPending || status.CheckPoint == 0 || status.WaitHint == 0 {
+		t.Fatalf("status while stopping: %+v", status)
+	}
+	close(end)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("service did not stop")
+	}
+}

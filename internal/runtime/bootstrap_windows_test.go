@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -42,7 +43,7 @@ func TestBootstrapRetainsEachFailedHandleClose(t *testing.T) {
 				}
 				return h, err
 			}
-			p, cause := (&winLauncher{}).createWith(StartSpec{Argv: []string{filepath.Join(t.TempDir(), "missing.exe")}}, OpenUnitJobWith, pipe, input)
+			p, cause := (&winLauncher{}).createWith(context.Background(), StartSpec{Argv: []string{filepath.Join(t.TempDir(), "missing.exe")}}, OpenUnitJobWith, pipe, input)
 			if p == nil {
 				t.Fatal("missing bootstrap owner")
 			}
@@ -111,7 +112,7 @@ func TestPartialLaunchOpenRetainsFailedCleanup(t *testing.T) {
 				}
 				return h, err
 			}
-			p, cause := (&winLauncher{}).createWith(StartSpec{Argv: []string{"unused.exe"}}, OpenUnitJobWith, pipe, input)
+			p, cause := (&winLauncher{}).createWith(context.Background(), StartSpec{Argv: []string{"unused.exe"}}, OpenUnitJobWith, pipe, input)
 			t.Cleanup(func() {
 				if !p.closed {
 					_ = windows.SetHandleInformation(retainedHandle, protectHandleFromClose, 0)
@@ -174,7 +175,7 @@ func TestPostCreationWriterCloseFailureTerminatesSuspendedProcess(t *testing.T) 
 		}
 		return r, w, err
 	}
-	p, cause := (&winLauncher{}).createWith(StartSpec{Argv: []string{testAbs(t), winunitdHelperArgPrefix + "sleep"}, Env: helperEnv("WINUNITD_JOB_HELPER=sleep")}, OpenUnitJobWith, pipe, openNUL)
+	p, cause := (&winLauncher{}).createWith(context.Background(), StartSpec{Argv: []string{testAbs(t), winunitdHelperArgPrefix + "sleep"}, Env: helperEnv("WINUNITD_JOB_HELPER=sleep")}, OpenUnitJobWith, pipe, openNUL)
 	if p == nil {
 		t.Fatal("missing created process")
 	}
