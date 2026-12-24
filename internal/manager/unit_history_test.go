@@ -303,28 +303,43 @@ func TestUnitHistoryTellsAnExitFoundByTheNextStart(t *testing.T) {
 	}
 }
 
-// Nothing is left to tell the rest of a loop once its unit is removed.
-func TestUnitHistoryOfAUnitRemovedInALoop(t *testing.T) {
-	m, clock := managerWithFake(t, &fakeLauncher{}, map[string]string{"work.service": loopService})
-	if _, err := m.Start(context.Background(), "work"); err != nil {
-		t.Fatal(err)
+// Nothing else tells the rest of a loop whose restart is taken away.
+func TestUnitHistoryOfALoopWithoutItsRestart(t *testing.T) {
+	for name, takeAway := range map[string]func(*testing.T, *Manager){
+		"unit removed": func(t *testing.T, m *Manager) {
+			if err := os.Remove(filepath.Join(m.cfg.UnitsDir(), "work.service")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Reload(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"start skipped": func(t *testing.T, m *Manager) {
+			m.cfg.HasInteractiveSession = func() bool { return false }
+			_, _ = m.Start(context.Background(), "work")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, clock := managerWithFake(t, &fakeLauncher{}, map[string]string{
+				"work.service": strings.Replace(loopService, "[Unit]\n", "[Unit]\nRequiresInteractiveSession=yes\n", 1),
+			})
+			m.cfg.HasInteractiveSession = func() bool { return true }
+			if _, err := m.Start(context.Background(), "work"); err != nil {
+				t.Fatal(err)
+			}
+			for range 8 {
+				crashOnce(t, m, clock, 1)
+			}
+			currentProc(m).die(1)
+			waitSub(t, m, "work.service", core.SubAutoRestart)
+			takeAway(t, m)
+			var text []byte
+			waitCond(t, func() bool {
+				text, _ = os.ReadFile(filepath.Join(m.journal.Dir(), "work.service.log"))
+				return strings.Contains(string(text), "restarted 3 times since ")
+			})
+		})
 	}
-	for range 8 {
-		crashOnce(t, m, clock, 1)
-	}
-	currentProc(m).die(1)
-	waitSub(t, m, "work.service", core.SubAutoRestart)
-	if err := os.Remove(filepath.Join(m.cfg.UnitsDir(), "work.service")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	var text []byte
-	waitCond(t, func() bool {
-		text, _ = os.ReadFile(filepath.Join(m.journal.Dir(), "work.service.log"))
-		return strings.Contains(string(text), "restarted 3 times since ")
-	})
 }
 
 // A restart that waits for an overrunning ExecStop is still part of the loop.

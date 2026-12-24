@@ -1029,11 +1029,12 @@ Type=simple
 	if err != nil {
 		t.Fatal(err)
 	}
-	n1 := len(logs1.Entries)
+	first := programOutput(logs1.Entries)
+	n1 := len(first)
 	if n1 == 0 {
 		t.Fatal("first run produced no journal lines")
 	}
-	for _, e := range logs1.Entries {
+	for _, e := range first {
 		if e.InvocationID != id1 {
 			t.Fatalf("first-run line %+v", e)
 		}
@@ -1059,10 +1060,11 @@ Type=simple
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs2.Entries) <= n1 {
-		t.Fatalf("second run added no journal lines: %+v", logs2.Entries)
+	both := programOutput(logs2.Entries)
+	if len(both) <= n1 {
+		t.Fatalf("second run added no journal lines: %+v", both)
 	}
-	for _, e := range logs2.Entries[n1:] {
+	for _, e := range both[n1:] {
 		if e.InvocationID == id1 {
 			t.Fatalf("second-run line shared first id: %+v", e)
 		}
@@ -1070,7 +1072,7 @@ Type=simple
 			t.Fatalf("second-run line %+v, want %s", e, id2)
 		}
 	}
-	for _, e := range logs2.Entries[:n1] {
+	for _, e := range both[:n1] {
 		if e.InvocationID != id1 {
 			t.Fatalf("first-run line rewritten: %+v", e)
 		}

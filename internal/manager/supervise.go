@@ -368,9 +368,8 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	// hit; then tear down the unit job so leftover children die. Restart
 	// CreateProcess into a new per-unit job.
 	cancelLoopEnd := m.watchLoopEnd(name, proc)
-	err, limitHit := waitProcOrLimit(proc)
+	err, limitHit := waitProcOrLimit(proc, func() { m.sawExit(name, proc) })
 	cancelLoopEnd()
-	m.sawExit(name, proc)
 	unlock := m.ops.lock(name)
 	released := false
 	release := func() {
@@ -414,12 +413,18 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	}
 }
 
-func waitProcOrLimit(proc runtime.Process) (error, bool) {
+// waitProcOrLimit also reports whether the exit is that of a limit, which Windows
+// can tell a moment later. exited is called at once when the process has ended.
+func waitProcOrLimit(proc runtime.Process, exited func()) (error, bool) {
 	if proc == nil {
 		return nil, false
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- proc.Wait(context.Background()) }()
+	go func() {
+		err := proc.Wait(context.Background())
+		exited()
+		errCh <- err
+	}()
 	var limitC <-chan struct{}
 	if job := proc.Job(); job != nil {
 		limitC = job.ResourceLimitC()

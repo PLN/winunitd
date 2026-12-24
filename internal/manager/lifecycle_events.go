@@ -43,7 +43,11 @@ func (m *Manager) rejectStartLocked(name string, planned *plannedStart, message 
 		return
 	}
 	if skipped {
-		rt.disarmRestart() // the condition that skips this start holds for the restart too
+		// The condition that skips this start holds for the restart too.
+		if rt.sub == core.SubAutoRestart || rt.refusedRestart != nil {
+			rt.endLoop(m.now())
+		}
+		rt.disarmRestart()
 	}
 	if (rt.state != core.Inactive && rt.state != core.Failed) || rt.proc != nil || rt.cleanupPending() {
 		return

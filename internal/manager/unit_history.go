@@ -225,9 +225,9 @@ func (rt *unitRuntime) summarize(now time.Time) {
 	h.untold, h.since = 0, now
 }
 
-// noteStop records a stop that failed or ended something, but not the
-// successful retry of a cleanup after the end was told. It runs before the unit gate is released, so that a
-// start that follows cannot be in between.
+// noteStop records a stop that failed or ended something, but not the successful
+// retry of a cleanup after the end was told. It runs before the unit gate is
+// released, so that a start that follows cannot be in between.
 func (m *Manager) noteStop(effect *stopEffect, err error) {
 	message := strings.ReplaceAll(waitFailMessage(err), "\n", "; ")
 	m.mu.Lock()
