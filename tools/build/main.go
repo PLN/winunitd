@@ -152,14 +152,14 @@ func run() error {
 // notices returns the licences of everything compiled into the programs, each
 // headed by its name and version: Go with its standard library, and the modules.
 func notices(goexe, goVersion string) ([]byte, error) {
-	query := func(args ...string) (string, error) {
+	query := func(args ...string) ([]byte, error) {
 		cmd := exec.Command(goexe, args...)
 		cmd.Env = buildEnv(os.Environ(), runtime.GOOS, runtime.GOARCH)
 		data, err := cmd.Output()
 		if err != nil {
-			return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+			return nil, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 		}
-		return strings.TrimSpace(string(data)), nil
+		return data, nil
 	}
 	var all bytes.Buffer
 	add := func(title, dir string) error {
@@ -178,16 +178,24 @@ func notices(goexe, goVersion string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := add("Go "+strings.TrimPrefix(goVersion, "go"), root); err != nil {
+	if err := add("Go "+strings.TrimPrefix(goVersion, "go"), strings.TrimSpace(string(root))); err != nil {
 		return nil, err
 	}
 	for _, module := range []string{"github.com/Microsoft/go-winio", "golang.org/x/sys"} {
-		found, err := query("list", "-m", "-f", "{{.Version}} {{.Dir}}", module)
+		// A build for another target may not have needed the module; this
+		// fetches it then, and always reports its directory.
+		found, err := query("mod", "download", "-json", module)
 		if err != nil {
 			return nil, err
 		}
-		version, dir, _ := strings.Cut(found, " ")
-		if err := add(module+" "+version, dir); err != nil {
+		var m struct{ Version, Dir string }
+		if err := json.Unmarshal(found, &m); err != nil {
+			return nil, err
+		}
+		if m.Dir == "" {
+			return nil, fmt.Errorf("no source directory for %s", module)
+		}
+		if err := add(module+" "+m.Version, m.Dir); err != nil {
 			return nil, err
 		}
 	}
