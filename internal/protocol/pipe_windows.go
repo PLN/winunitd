@@ -70,11 +70,17 @@ func ListenControl() (net.Listener, error) {
 
 // ListenUserControl listens on the per-user pipe for sid.
 func ListenUserControl(sid string) (net.Listener, error) {
+	return listenUserPipe(UserPipeName(sid), sid)
+}
+
+// listenUserPipe names the user as owner of the pipe: the owner is otherwise
+// Administrators when the user manager runs elevated. See verifyUserServer.
+func listenUserPipe(name, sid string) (net.Listener, error) {
 	sddl, err := UserPipeSDDL(sid)
 	if err != nil {
 		return nil, err
 	}
-	return listenPipeSDDL(UserPipeName(sid), sddl)
+	return listenPipeSDDL(name, "O:"+sid+sddl)
 }
 
 // DialPipe connects to a named pipe at PipeDialImpLevel (identification).
@@ -99,7 +105,7 @@ func DialMaintenance(ctx context.Context) (net.Conn, error) {
 }
 
 // DialUser connects to the per-user control pipe for sid and refuses
-// unless the server process token user SID is that user-manager identity.
+// unless the server is that user-manager identity.
 func DialUser(ctx context.Context, sid string) (net.Conn, error) {
 	if !ValidSID(sid) {
 		return nil, fmt.Errorf("invalid SID %q", sid)

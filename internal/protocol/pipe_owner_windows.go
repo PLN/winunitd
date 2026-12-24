@@ -3,6 +3,7 @@
 package protocol
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"unsafe"
@@ -16,7 +17,7 @@ import (
 // S-1-5-32-544, or CheckTokenMembership). A lower-privileged squat is
 // closed; no RPC is sent.
 func verifyControlServerOwner(conn net.Conn) error {
-	tok, err := namedPipeServerToken(conn)
+	tok, err := namedPipeServerToken(conn, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE)
 	if err != nil {
 		return fmt.Errorf("control pipe server identity: %w", err)
 	}
@@ -31,11 +32,28 @@ func verifyControlServerOwner(conn net.Conn) error {
 	return nil
 }
 
-// verifyUserServerOwner refuses a user-pipe connection whose server
-// process token user SID is not ownerSID (the user-manager identity for
-// that pipe). A squat by any other account is closed; no RPC is sent.
+// verifyUserServerOwner refuses a user-pipe connection whose server is not
+// ownerSID (the user-manager identity for that pipe). A squat by any other
+// account is closed; no RPC is sent.
 func verifyUserServerOwner(conn net.Conn, ownerSID string) error {
-	tok, err := namedPipeServerToken(conn)
+	return verifyUserServer(conn, ownerSID, namedPipeServerToken)
+}
+
+func verifyUserServer(conn net.Conn, ownerSID string, openToken func(net.Conn, uint32) (windows.Token, error)) error {
+	tok, err := openToken(conn, windows.TOKEN_QUERY)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// Windows lets the user and SYSTEM open the process of a user manager,
+		// but not another administrator. The owner of the pipe proves as much:
+		// naming someone else as owner takes administrator rights.
+		owner, ownerErr := pipeOwner(conn)
+		if ownerErr != nil {
+			return fmt.Errorf("user pipe server identity: %w; pipe owner: %w", err, ownerErr)
+		}
+		if !sidEqual(owner, ownerSID) {
+			return fmt.Errorf("refusing user pipe: its owner %s is not the user-manager identity %s (possible squat), and its server could not be checked: %w", owner, ownerSID, err)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("user pipe server identity: %w", err)
 	}
@@ -51,7 +69,27 @@ func verifyUserServerOwner(conn net.Conn, ownerSID string) error {
 	return nil
 }
 
-func namedPipeServerToken(conn net.Conn) (windows.Token, error) {
+// pipeOwner is the owner of the pipe that conn has open.
+func pipeOwner(conn net.Conn) (string, error) {
+	h, ok := connHandle(conn)
+	if !ok {
+		return "", fmt.Errorf("connection is not a named pipe")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return "", err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return "", err
+	}
+	if owner == nil {
+		return "", fmt.Errorf("the pipe has no owner")
+	}
+	return owner.String(), nil
+}
+
+func namedPipeServerToken(conn net.Conn, access uint32) (windows.Token, error) {
 	if conn == nil {
 		return 0, fmt.Errorf("nil connection")
 	}
@@ -61,20 +99,20 @@ func namedPipeServerToken(conn net.Conn) (windows.Token, error) {
 	}
 	var pid uint32
 	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("find the server process: %w", err)
 	}
 	if pid == 0 {
 		return 0, fmt.Errorf("named pipe server pid is 0")
 	}
 	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("open server process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(proc)
 
 	var tok windows.Token
-	if err := windows.OpenProcessToken(proc, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &tok); err != nil {
-		return 0, err
+	if err := windows.OpenProcessToken(proc, access, &tok); err != nil {
+		return 0, fmt.Errorf("open the token of server process %d: %w", pid, err)
 	}
 	return tok, nil
 }
