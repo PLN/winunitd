@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PLN/winunitd/internal/runtime"
 )
@@ -32,6 +33,16 @@ func TestStartInFlightEndsOnlyWhenNoLongerWanted(t *testing.T) {
 			}
 		}},
 		{name: "policy that now asks for unit files", during: func(t *testing.T, h *UserHost) { mustAdmit(t, h, UserAdmission{Mode: "unit-files"}) }},
+		{name: "grant of a signed-in user removed", kept: true, during: func(t *testing.T, h *UserHost) {
+			mustLinger(t, h, testSIDA, true)
+			mustLinger(t, h, testSIDA, false)
+		}},
+		{name: "session moved to the grant, which is then removed", during: func(t *testing.T, h *UserHost) {
+			mustLinger(t, h, testSIDA, true)
+			h.recordLogoff(1)
+			mustLinger(t, h, testSIDA, false)
+			h.Logon(1)
+		}},
 		{name: "linger change of another user", linger: true, kept: true, during: func(t *testing.T, h *UserHost) { mustLinger(t, h, testSIDB, true) }},
 		{name: "same grant again", linger: true, kept: true, during: func(t *testing.T, h *UserHost) { mustLinger(t, h, testSIDA, true) }},
 		{name: "grant removed", linger: true, during: func(t *testing.T, h *UserHost) { mustLinger(t, h, testSIDA, false) }},
@@ -115,4 +126,58 @@ func TestRefusedEventLeavesTheLookupInProgress(t *testing.T) {
 	if starts.Load() != 1 || !h.Alive(testSIDA) {
 		t.Fatal("a refused event ended the lookup in progress")
 	}
+}
+
+// A pass meets the lookup of a session whose user already has a manager, or is
+// about to get one through the linger grant.
+func TestPassWaitsForTheUserOfASession(t *testing.T) {
+	setup := func(t *testing.T) (h *UserHost, store *LingerStore, entered, release chan struct{}) {
+		h, store = testLingerHost(t)
+		h.cfg.Sessions = func() ([]uint32, error) { return []uint32{2}, nil }
+		query := h.cfg.QueryToken
+		entered, release = make(chan struct{}), make(chan struct{})
+		h.cfg.QueryToken = func(id uint32) (*runtime.UserToken, error) {
+			if id == 2 {
+				close(entered)
+				<-release
+			}
+			tok, err := query(1) // the same user in every session
+			if tok != nil {
+				tok.SessionID = id
+			}
+			return tok, err
+		}
+		return h, store, entered, release
+	}
+	t.Run("another session", func(t *testing.T) {
+		h, _, entered, release := setup(t)
+		h.Logon(1)
+		h.mu.Lock()
+		p := h.bySID[testSIDA].proc.(*fakeUserMgr)
+		h.mu.Unlock()
+		done := make(chan struct{})
+		go func() { h.Reconcile(); close(done) }()
+		awaitNativeWork(t, entered)
+		h.Reconcile()
+		close(release)
+		awaitNativeWork(t, done)
+		if !h.Alive(testSIDA) || p.kills.Load() != 0 {
+			t.Fatal("the manager was stopped although its user has another session")
+		}
+	})
+	t.Run("lingering user", func(t *testing.T) {
+		h, store, entered, release := setup(t)
+		if err := store.Put(runtime.LingerRecord{SID: testSIDA}); err != nil {
+			t.Fatal(err)
+		}
+		h.dispatchLogon(2, true)
+		awaitNativeWork(t, entered)
+		time.AfterFunc(100*time.Millisecond, func() { close(release) })
+		h.Reconcile()
+		h.StartLingering()
+		waitCond(t, func() bool { return h.Alive(testSIDA) })
+		if s := h.decisionSnapshot(); len(s.instances) != 1 || s.instances[0].SessionID != 2 {
+			t.Fatalf("instances %+v", s.instances)
+		}
+	})
 }

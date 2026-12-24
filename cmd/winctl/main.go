@@ -366,11 +366,7 @@ func defaultUserSIDDial(ctx context.Context, sid string) (net.Conn, error) {
 }
 
 func (c *cli) call(fn func(context.Context, *protocol.Client) error) error {
-	return c.callWithin(15*time.Second, fn)
-}
-
-func (c *cli) callWithin(limit time.Duration, fn func(context.Context, *protocol.Client) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	dial := c.dial
 	if c.user {
@@ -820,12 +816,8 @@ func (c *cli) lingerCmd(args []string, method string) int {
 		return 2
 	}
 	user := args[0]
-	limit := 15 * time.Second
-	if method == protocol.MethodDisableLinger {
-		limit += runtime.UserManagerStopLimit + 10*time.Second // it waits for the user manager to stop
-	}
 	var result *protocol.LingerResult
-	err := c.callWithin(limit, func(ctx context.Context, cl *protocol.Client) error {
+	err := c.call(func(ctx context.Context, cl *protocol.Client) error {
 		var err error
 		switch method {
 		case protocol.MethodEnableLinger:

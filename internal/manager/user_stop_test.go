@@ -261,6 +261,22 @@ func TestShutdownGivesUpOnLaunchesThatDoNotReturn(t *testing.T) {
 	}
 }
 
+// A lookup that ends together with the wait is not one that never returned.
+func TestShutdownDoesNotReportFinishedWork(t *testing.T) {
+	h, _, _ := testUserHost(t, nil, nil)
+	work, err := h.acceptNativeUserWork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setLaunching(work, "user logon of session 1")
+	if err := h.finishNativeUserWork(work, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.leftBehind(work); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A session enumeration that hangs cannot start anything after the seal.
 func TestShutdownGivesUpOnAnEnumerationThatHangs(t *testing.T) {
 	h, _, _ := testUserHost(t, nil, nil)

@@ -111,9 +111,9 @@ func TestHangingUserHoldsUpNobodyElse(t *testing.T) {
 			}
 			// One later pass starts all of them, although there are more than places.
 			waitCond(t, func() bool { return h.NativeWorkCount() == 1 })
-			pass := make(chan struct{})
-			go func() { h.Reconcile(); h.StartLingering(); close(pass) }()
-			awaitNativeWork(t, pass)
+			var pass atomic.Bool
+			go func() { h.Reconcile(); h.StartLingering(); pass.Store(true) }()
+			waitCond(t, pass.Load) // a hanging lookup delays it by sessionUserWait
 			for _, sid := range sids {
 				if !h.Alive(sid) {
 					t.Errorf("%s did not start", sid)

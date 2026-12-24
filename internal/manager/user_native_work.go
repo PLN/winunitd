@@ -40,9 +40,10 @@ type userNativeWork struct {
 	class userWorkClass
 	// sid is the user this work starts a manager for, once that is accepted;
 	// probed is whether this admission found unit files. A withdrawn start lost
-	// the session or the linger grant it was accepted for. All under h.mu.
-	sid               string
-	probed, withdrawn bool
+	// the session or the linger grant it was accepted for; linger is whether it
+	// logs on with that grant. All under h.mu.
+	sid                       string
+	probed, linger, withdrawn bool
 	// launching names the logon or process creation that Windows has not
 	// returned from, empty when there is none. Under h.mu.
 	launching string
@@ -169,6 +170,11 @@ func (h *UserHost) setLaunching(w *userNativeWork, what string) {
 func (h *UserHost) leftBehind(w *userNativeWork) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	select {
+	case <-w.done: // at the last moment
+		return nil
+	default:
+	}
 	switch {
 	case w.launching != "":
 		return fmt.Errorf("%s: %w", w.launching, ErrLaunchPending)

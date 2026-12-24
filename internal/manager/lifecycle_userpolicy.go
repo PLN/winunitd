@@ -55,6 +55,18 @@ func (h *UserHost) withdrawStartsLocked(sid string) {
 	}
 }
 
+// withdrawGrantLocked ends what the linger grant of sid held, after that grant
+// was removed or replaced: every start that logs on with it, and one for a
+// session that has ended since. Caller holds h.mu.
+func (h *UserHost) withdrawGrantLocked(sid string) {
+	held := h.mayRunLocked(sid, true)
+	for w := range h.nativeWork {
+		if w.sid == sid && (w.linger || !held) {
+			w.withdrawn = true
+		}
+	}
+}
+
 // forgetSessionLocked removes a session that ended or now belongs to another
 // user, and withdraws the starts of its user unless something else holds them.
 func (h *UserHost) forgetSessionLocked(sessionID uint32) string {
@@ -92,6 +104,17 @@ func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWo
 		h.sessionObservations[sessionID] = userSessionObservation{}
 	}
 	return request, work, nil
+}
+
+// sessionUserUnknownLocked reports whether a lookup is in progress for a session
+// that has no user yet. Caller holds h.mu.
+func (h *UserHost) sessionUserUnknownLocked() bool {
+	for id := range h.sessionRequests {
+		if _, known := h.sessions[id]; !known {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *UserHost) finishSessionRequest(sessionID uint32, request uint64) {
@@ -178,13 +201,14 @@ func (h *UserHost) acceptLingerMutation(rec runtime.LingerRecord, enable bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.lingerRevision++
-	if known, present := h.lingerRecords[rec.SID]; present && (!enable || known != rec) {
-		h.withdrawStartsLocked(rec.SID)
-	}
+	known, present := h.lingerRecords[rec.SID]
 	if enable {
 		h.lingerRecords[rec.SID] = rec
 	} else {
 		delete(h.lingerRecords, rec.SID)
+	}
+	if present && (!enable || known != rec) {
+		h.withdrawGrantLocked(rec.SID)
 	}
 }
 
@@ -195,19 +219,20 @@ func (h *UserHost) acceptLingerSnapshot(accepted map[string]runtime.LingerRecord
 	defer h.mu.Unlock()
 	var removed []string
 	if !h.closed {
-		for sid, known := range h.lingerRecords {
+		previous := h.lingerRecords
+		h.lingerRecords = accepted
+		for sid, known := range previous {
 			rec, present := accepted[sid]
 			if !present {
 				removed = append(removed, sid)
 			}
 			if !present || rec != known {
-				h.withdrawStartsLocked(sid)
+				h.withdrawGrantLocked(sid)
 			}
 		}
-		if !maps.Equal(h.lingerRecords, accepted) {
+		if !maps.Equal(previous, accepted) {
 			h.lingerRevision++
 		}
-		h.lingerRecords = accepted
 		h.lingerKnown = true
 		h.lingerError = scanError
 	}

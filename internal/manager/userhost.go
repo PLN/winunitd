@@ -261,6 +261,33 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 	}
 }
 
+// sessionUserWait limits how long lingering users wait for a session lookup.
+const sessionUserWait = 5 * time.Second
+
+// awaitSessionUsers waits until the user of every session that is being looked
+// up is known. That user may linger too, and gets the token of the session. A
+// lookup that hangs does not hold up the lingering users for longer.
+func (h *UserHost) awaitSessionUsers() {
+	limit := time.After(sessionUserWait)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		h.mu.Lock()
+		unknown := h.sessionUserUnknownLocked()
+		h.mu.Unlock()
+		if !unknown {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-limit:
+			return
+		case <-h.life.Done():
+			return
+		}
+	}
+}
+
 // StartLingering starts user managers for linger records that have no
 // session (S4U / named store). Call after Reconcile so logged-on users
 // keep a WTS token.
@@ -268,6 +295,7 @@ func (h *UserHost) StartLingering() {
 	if h == nil || h.store == nil {
 		return
 	}
+	h.awaitSessionUsers()
 	work, err := h.acceptUserWorkClass(userWorkLingerScan)
 	if err != nil {
 		return
@@ -601,7 +629,7 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 	delayed := inst != nil && inst.proc == nil && now.Before(inst.nextStart)
 	starting := h.startingLocked(rec.SID)
 	if !starting {
-		work.sid, work.launching = rec.SID, "user manager "+rec.SID
+		work.sid, work.linger, work.launching = rec.SID, true, "user manager "+rec.SID
 	}
 	h.mu.Unlock()
 	if !present || current != rec {

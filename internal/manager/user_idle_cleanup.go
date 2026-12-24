@@ -63,8 +63,17 @@ func (h *UserHost) queueIdleCleanup(sid string) {
 
 // stopIdleUser stops sid's manager for a periodic pass if nothing holds that
 // user any more. A start in progress, or a stop that takes longer than a moment,
-// is left to the idle cleanup: one user must not hold up the pass.
+// is left to the idle cleanup: one user must not hold up the pass. While the
+// user of a session is still being looked up, that may be this one with another
+// session; then only a failed cleanup is retried.
 func (h *UserHost) stopIdleUser(sid string) {
+	h.mu.Lock()
+	inst := h.bySID[sid]
+	undecided := h.sessionUserUnknownLocked() && inst != nil && !inst.uncertain
+	h.mu.Unlock()
+	if undecided {
+		return
+	}
 	ctx, cancel := context.WithTimeout(h.life, time.Second)
 	defer cancel()
 	unlock, free := h.ops.tryLock(sid)
