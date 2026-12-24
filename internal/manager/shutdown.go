@@ -91,7 +91,12 @@ func (m *Manager) shutdownPass(ctx context.Context) error {
 	// Each stop publishes its own generation-checked outcome. The graph's
 	// historical summary must not overwrite a later lifecycle operation.
 	// The seal rejects external stop-helper admission; this pass owns ExecStop.
-	run, err := g.Shutdown(shutdownStopContext(ctx, m), core.StopFunc(m.stopUnitCtx), roots...)
+	plan, err := g.PlanShutdown(roots...)
+	if err != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	m.warnStopConflict(plan)
+	run, err := plan.ExecuteStop(shutdownStopContext(ctx, m), core.StopFunc(m.stopUnitCtx))
 	return errors.Join(unitStopErrors(run, err), ctx.Err())
 }
 
@@ -177,6 +182,7 @@ func (m *Manager) stopTransaction(ctx context.Context, name string) (*protocol.U
 		m.mu.Unlock()
 		return nil, protocol.ErrFailed(err.Error())
 	}
+	m.warnStopConflict(plan)
 	m.activeStops++
 	m.disarmStopScopeLocked(plan)
 	var retained []*unitRuntime

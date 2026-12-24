@@ -192,8 +192,8 @@ ServiceName=MSSQLSERVER
 	if !strings.Contains(strings.Join(res.Errors, "\n"), "Type=scm is only supported in the system manager") {
 		t.Fatalf("errors = %v", res.Errors)
 	}
-	if _, err := m.Status("mssql"); err == nil {
-		t.Fatal("Type=scm must not be loaded in a user manager")
+	if st, err := m.Status("mssql"); err != nil || st.Unit.LoadState != "error" || !strings.Contains(st.Unit.Error, "Type=scm is only supported") {
+		t.Fatalf("Type=scm must not be loaded in a user manager: %+v, %v", st, err)
 	}
 	if specs := launch.specs(); len(specs) != 0 {
 		t.Fatalf("must not CreateProcess: %+v", specs)

@@ -1755,3 +1755,89 @@ func TestPrintStatusAdmissionHold(t *testing.T) {
 		t.Fatalf("unheld status printed a hold: %s", out.String())
 	}
 }
+
+// An administrator who types winctl status after a restart sees that something
+// is wrong, which unit it is, and why.
+func TestCLIReportsBrokenUnits(t *testing.T) {
+	dir := t.TempDir()
+	units := filepath.Join(dir, "units")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(units, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const work = "[Service]\nExecStart=C:\\Tools\\work.exe\n"
+	write("good.service", "[Unit]\nDescription=Good\n"+work)
+	write("typo.service", "[Service]\nExecStrat=C:\\Tools\\typo.exe\n")
+	write("app.service", "[Unit]\nDescription=App\nRequires=db.service\n"+work)
+	m, err := manager.New(manager.Config{BaseDir: dir, Launch: runtimetest.Launcher()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			protocol.ServeConn(context.Background(), server, m, protocol.AllowAdmin)
+		}()
+		return client, nil
+	}
+	winctl := func(wantCode int, args ...string) (string, string) {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if code := runCLI(args, &out, &errb, dial); code != wantCode {
+			t.Fatalf("%v: exit %d, want %d\n%s%s", args, code, wantCode, out.String(), errb.String())
+		}
+		t.Logf("winctl %s\n%s%s", strings.Join(args, " "), out.String(), errb.String())
+		return out.String(), errb.String()
+	}
+	expect := func(text string, lines ...string) {
+		t.Helper()
+		for _, line := range lines {
+			if !strings.Contains(text, line+"\n") {
+				t.Errorf("no line %q in:\n%s", line, text)
+			}
+		}
+	}
+	const typo = `unknown directive "ExecStrat" in section [Service] at line 2 (and 1 more error)`
+
+	out, _ := winctl(0, "status")
+	expect(out, "  State: degraded", "  ConfigIssue: app.service: requires missing db.service", "  ConfigIssue: typo.service: "+typo)
+	out, _ = winctl(0, "list-units")
+	expect(out,
+		"app.service                  loaded   inactive     no       -        ConfigError: requires missing db.service",
+		"good.service                 loaded   inactive     no       -        Good",
+		"typo.service                 error    failed       no       -        ConfigError: "+typo)
+	out, _ = winctl(3, "status", "typo")
+	expect(out, "     Active: failed", "     Reason: configuration", "      Error: "+typo)
+	out, _ = winctl(3, "status", "app")
+	expect(out, "ConfigError: requires missing db.service")
+	winctl(4, "status", "unknown")
+	winctl(1, "start", "typo")
+
+	out, errText := winctl(1, "daemon-reload")
+	expect(errText, "Reload rejected. Previous configuration retained.")
+	if out != "" || !strings.Contains(errText, "typo.service:2: error: unknown directive") {
+		t.Errorf("rejected reload: stdout %q, stderr %q", out, errText)
+	}
+	out, _ = winctl(0, "status")
+	expect(out, "  ConfigError: reload rejected: typo.service: "+typo)
+
+	write("typo.service", work)
+	write("db.service", work)
+	out, _ = winctl(0, "daemon-reload")
+	expect(out, "Reloaded 7 units.")
+	out, _ = winctl(0, "status")
+	expect(out, "  State: running")
+	if strings.Contains(out, "ConfigError") || strings.Contains(out, "ConfigIssue") {
+		t.Errorf("problem still reported after repair:\n%s", out)
+	}
+}

@@ -707,7 +707,7 @@ Environment=WINUNITD_JOB_PRINT=hello from journal
 	}
 	_, err = m.Start(context.Background(), "log")
 	pe, ok := err.(*protocol.Error)
-	if !ok || pe.Code != protocol.CodeNotFound {
+	if !ok || pe.Code != protocol.CodeFailed || !strings.Contains(pe.Message, "invalid Environment assignment") {
 		t.Fatalf("start after failed load: %v", err)
 	}
 

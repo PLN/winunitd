@@ -194,8 +194,8 @@ TaskName=\Backups\LegacyBackup
 	if !strings.Contains(strings.Join(res.Errors, "\n"), "Type=scheduled-task is only supported in the system manager") {
 		t.Fatalf("errors = %v", res.Errors)
 	}
-	if _, err := m.Status("legacy-backup"); err == nil {
-		t.Fatal("Type=scheduled-task must not be loaded in a user manager")
+	if st, err := m.Status("legacy-backup"); err != nil || st.Unit.LoadState != "error" || !strings.Contains(st.Unit.Error, "Type=scheduled-task is only supported") {
+		t.Fatalf("Type=scheduled-task must not be loaded in a user manager: %+v, %v", st, err)
 	}
 	if specs := launch.specs(); len(specs) != 0 {
 		t.Fatalf("must not CreateProcess: %+v", specs)

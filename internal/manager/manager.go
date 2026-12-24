@@ -40,6 +40,12 @@ type Manager struct {
 	configRevision       string
 	units                map[string]*unitRuntime
 	graph                *core.Graph
+	bootGraph            *core.Graph            // graph without the unusable units
+	skipped              map[string]skippedUnit // files the first load left out; replaced, never modified
+	unusable             map[string]string      // loaded units that miss a unit they need, with the reason
+	idle                 map[string]string      // loaded timers and watches whose service cannot start, likewise
+	configError          string                 // why the last load or reload was not accepted
+	loadAttempted        bool                   // guarded by configMu
 	closed               bool
 	activeStarts         int
 	activeStops          int
@@ -447,12 +453,13 @@ func (m *Manager) lookup(name string) (*unitRuntime, error) {
 	}
 	rt, ok := m.units[name]
 	if !ok || rt == nil {
-		return nil, protocol.ErrNotFound(name)
+		return nil, m.notLoadedLocked(name)
 	}
 	return rt, nil
 }
 
-// ListUnits returns loaded units in name order.
+// ListUnits returns loaded units, and unit files the first load left out, in
+// name order.
 func (m *Manager) ListUnits() (*protocol.ListUnitsResult, error) {
 	m.mu.Lock()
 	names := m.names()
@@ -468,12 +475,22 @@ func (m *Manager) ListUnits() (*protocol.ListUnitsResult, error) {
 		scmNames = append(scmNames, scmServiceName(u))
 		taskNames = append(taskNames, scheduledTaskName(u))
 	}
+	var skipped []protocol.UnitStatus
+	for name := range m.skipped {
+		if st, ok := m.skippedStatusLocked(name); ok {
+			skipped = append(skipped, st)
+		}
+	}
 	m.mu.Unlock()
 	for i := range out {
 		m.overlayJournal(&out[i])
 		m.overlaySCM(&out[i], scmNames[i])
 		m.overlayTask(&out[i], taskNames[i])
 		m.overlayTimer(&out[i])
+	}
+	if len(skipped) != 0 {
+		out = append(out, skipped...)
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	}
 	return &protocol.ListUnitsResult{Units: out}, nil
 }
@@ -526,7 +543,11 @@ func (m *Manager) Status(name string) (*protocol.StatusResult, error) {
 	m.mu.Lock()
 	if strings.TrimSpace(name) == "" {
 		ms := m.machineLocked()
+		ms.ConfigIssues = m.configIssuesLocked()
 		m.mu.Unlock()
+		if n := len(ms.ConfigIssues); n > maxConfigIssues {
+			ms.ConfigIssues, ms.ConfigIssuesOmitted = ms.ConfigIssues[:maxConfigIssues], n-maxConfigIssues
+		}
 		ms.UnitDirectory = m.cfg.UnitsDir()
 		stats := m.journal.TotalCaptureStats()
 		ms.LogEvictedFiles, ms.LogEvictedBytes = stats.EvictedFiles, stats.EvictedBytes
@@ -534,6 +555,10 @@ func (m *Manager) Status(name string) (*protocol.StatusResult, error) {
 		ms.LogStorageErrors, ms.LogLastStorageError = stats.StorageErrors, stats.LastStorageError
 		m.overlayDaemonLog(ms)
 		return &protocol.StatusResult{Machine: ms}, nil
+	}
+	if st, ok := m.skippedStatusLocked(core.NormalizeName(strings.TrimSpace(name))); ok {
+		m.mu.Unlock()
+		return &protocol.StatusResult{Unit: &st}, nil
 	}
 	rt, err := m.lookup(name)
 	if err != nil {
@@ -578,7 +603,10 @@ func (m *Manager) overlayDaemonLog(ms *protocol.MachineStatus) {
 }
 
 func (m *Manager) machineLocked() *protocol.MachineStatus {
-	ms := &protocol.MachineStatus{State: "running", ConfigRevision: m.configRevision, NativeProbes: len(m.nativeProbes), AdmissionHold: m.cfg.AdmissionHold}
+	ms := &protocol.MachineStatus{State: "running", ConfigRevision: m.configRevision, NativeProbes: len(m.nativeProbes), AdmissionHold: m.cfg.AdmissionHold, ConfigError: m.configError}
+	if m.configError != "" || len(m.skipped) != 0 || len(m.unusable) != 0 || len(m.idle) != 0 {
+		ms.State = "degraded"
+	}
 	for name, rt := range m.units {
 		ms.UnitsLoaded++
 		if rt != nil && rt.unit != nil && rt.unit.Kind == unit.KindTimer {
@@ -611,6 +639,7 @@ func (m *Manager) unitStatusLocked(name string) protocol.UnitStatus {
 		Name:        name,
 		LoadState:   "loaded",
 		ActiveState: m.stateOfLocked(name).String(),
+		ConfigError: m.configProblemLocked(name),
 	}
 	if rt != nil {
 		if rt.proc != nil {
@@ -710,10 +739,19 @@ func (m *Manager) Start(ctx context.Context, name string) (*protocol.UnitResult,
 }
 
 func (m *Manager) startFromOrigin(ctx context.Context, name string, origin activationOrigin) (*protocol.UnitResult, error) {
-	return m.startOperation(ctx, name, origin, false)
+	return m.startOperation(ctx, name, origin, startExplicit)
 }
 
-func (m *Manager) startOperation(ctx context.Context, name string, origin activationOrigin, restart bool) (*protocol.UnitResult, error) {
+type startKind int
+
+const (
+	startExplicit startKind = iota
+	startRestart
+	startBoot // plans without the unusable units
+)
+
+func (m *Manager) startOperation(ctx context.Context, name string, origin activationOrigin, kind startKind) (*protocol.UnitResult, error) {
+	restart := kind == startRestart
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -743,15 +781,25 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 		return nil, protocol.ErrFailed("activation superseded")
 	}
 	g := m.graph
+	if kind == startBoot {
+		g = m.bootGraph
+	}
 	if _, ok := m.units[name]; !ok {
+		err := m.notLoadedLocked(name)
 		m.mu.Unlock()
-		return nil, protocol.ErrNotFound(name)
+		return nil, err
+	}
+	if reason := m.unusable[name]; kind == startBoot && reason != "" {
+		m.mu.Unlock()
+		return nil, protocol.ErrFailed(fmt.Sprintf("unit %q %s", name, reason))
 	}
 	if g == nil {
 		m.mu.Unlock()
 		return nil, protocol.ErrFailed("no units loaded")
 	}
-	if origin == nil && !restart {
+	// A boot that leaves units out has another result than an explicit start.
+	shared := origin == nil && !restart && g == m.graph
+	if shared {
 		if flight := m.startFlights[name]; flight != nil && flight.record == m.units[name] && flight.stopEpoch == flight.record.stopEpoch && flight.revision == m.configRevision {
 			m.mu.Unlock()
 			return flight.wait(ctx)
@@ -783,6 +831,7 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 	}
 	m.activeStarts++
 	if stopPlan != nil {
+		m.warnStopConflict(stopPlan)
 		m.disarmStopScopeLocked(stopPlan)
 	}
 	definitions := make(map[string]*plannedStart)
@@ -817,7 +866,7 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 	}
 	operationID := m.beginOperationLocked(name, action, origin, members)
 	flight := &startFlight{id: operationID, record: m.units[name], stopEpoch: m.units[name].stopEpoch, revision: m.configRevision, done: make(chan struct{})}
-	if origin == nil && !restart {
+	if shared {
 		if m.startFlights == nil {
 			m.startFlights = make(map[string]*startFlight)
 		}
@@ -890,7 +939,7 @@ func (m *Manager) StopContext(ctx context.Context, name string) (*protocol.UnitR
 
 // Restart admits captured stop/start plans as one operation.
 func (m *Manager) Restart(ctx context.Context, name string) (*protocol.UnitResult, error) {
-	return m.startOperation(ctx, name, nil, true)
+	return m.startOperation(ctx, name, nil, startRestart)
 }
 
 // Logs returns stored stdout/stderr for the unit. Since is a lower bound

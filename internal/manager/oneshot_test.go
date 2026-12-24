@@ -383,8 +383,9 @@ func assertNoLaunchDuringHeldCleanup(t *testing.T, m *Manager, l *heldOneshotLau
 	}
 }
 
-// A failed cleanup leaves the workload pending and releases the unit gate, so a start reaches launch admission and is refused there without
-// launching. A retried stop then confirms cleanup.
+// A failed cleanup leaves the workload pending and releases the unit gate, so
+// a start reaches launch admission and is refused there without launching. A
+// retried stop then confirms cleanup.
 func refuseStartWhileCleanupFailed(t *testing.T, m *Manager, l *heldOneshotLauncher, release func()) {
 	t.Helper()
 	select {

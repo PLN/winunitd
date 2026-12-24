@@ -338,3 +338,55 @@ func (s *recordingStopper) called(name string) bool {
 	defer s.mu.Unlock()
 	return containsName(s.seq, name)
 }
+
+func TestStopPlansDropOnlyContradictingWaits(t *testing.T) {
+	t.Parallel()
+	// a and b each start after the other, as when b runs with a newer
+	// definition than a. c and d each start after one of them.
+	loop := []*unit.Unit{
+		{Name: "a.service", After: []string{"b.service"}},
+		{Name: "b.service", After: []string{"a.service"}},
+		{Name: "c.service", After: []string{"a.service"}},
+		{Name: "d.service", After: []string{"b.service"}},
+	}
+	g := mustBuild(t, loop...)
+	if _, err := g.PlanStart("a.service", "b.service"); err == nil {
+		t.Fatal("a start must still refuse an ordering cycle")
+	}
+	tx, err := g.PlanShutdown("a.service", "b.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalNames(tx.Units(), "a.service", "b.service", "c.service", "d.service") || !equalNames(tx.Ready(), "c.service", "d.service") {
+		t.Fatalf("units=%v ready=%v", tx.Units(), tx.Ready())
+	}
+	if !equalNames(tx.waitsFor["a.service"], "b.service", "c.service") || !equalNames(tx.waitsFor["b.service"], "d.service") {
+		t.Fatalf("waits = %v", tx.waitsFor)
+	}
+	if c := tx.StopConflict(); c == nil || *c != (StopConflict{Dropped: 1, Unit: "b.service", Other: "a.service", Ordering: true}) {
+		t.Fatalf("conflict = %+v", c)
+	}
+
+	// Explicit ordering wins over the dependents-first default, which still
+	// holds for the member without explicit ordering.
+	g = mustBuild(t,
+		&unit.Unit{Name: "app.target", After: []string{"worker.service"}},
+		&unit.Unit{Name: "worker.service", PartOf: []string{"app.target"}},
+		&unit.Unit{Name: "helper.service", PartOf: []string{"app.target"}},
+	)
+	tx, err = g.PlanStop("app.target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalNames(tx.Ready(), "helper.service") || !equalNames(tx.waitsFor["app.target"], "helper.service") || !equalNames(tx.waitsFor["worker.service"], "app.target") {
+		t.Fatalf("waits = %v", tx.waitsFor)
+	}
+	if c := tx.StopConflict(); c == nil || *c != (StopConflict{Dropped: 1, Unit: "app.target", Other: "worker.service"}) {
+		t.Fatalf("conflict = %+v", c)
+	}
+
+	tx, err = g.PlanStop("worker.service")
+	if err != nil || tx.StopConflict() != nil {
+		t.Fatalf("plan without contradiction: %+v, %v", tx.StopConflict(), err)
+	}
+}

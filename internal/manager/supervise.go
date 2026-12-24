@@ -110,9 +110,9 @@ func (m *Manager) performLaunch(effect *launchEffect) launchResult {
 	m.stopWatchdog(name)
 
 	// Resolve prior output before creating a replacement process. A timed-out
-	// stream remains owned and requires an explicit cleanup retry.
+	// stream remains owned; the next attempt waits for it again.
 	if err := m.waitJournalContext(effect.ctx, name, stopTimeout(u)); err != nil {
-		return reportLaunch(err)
+		return reportLaunch(err).retryable()
 	}
 	return m.launchProcess(effect)
 }

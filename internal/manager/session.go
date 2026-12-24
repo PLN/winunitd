@@ -36,7 +36,7 @@ func (m *Manager) SyncGraphicalSession(ctx context.Context) error {
 		if st == core.Active || st == core.Activating {
 			return nil
 		}
-		_, err := m.Start(ctx, GraphicalSessionTarget)
+		_, err := m.startUsable(ctx, GraphicalSessionTarget)
 		return err
 	}
 	if st == core.Inactive || st == core.Deactivating {
