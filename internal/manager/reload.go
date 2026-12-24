@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/PLN/winunitd/internal/core"
@@ -26,6 +27,10 @@ const (
 // configuration disappears. Parse and directory reads happen outside m.mu;
 // graph construction uses a captured retention set outside m.mu. Publication
 // validates that set before swapping the graph and runtime records.
+//
+// The first load of a manager has no previous configuration to fall back on.
+// It leaves out unit files that are wrong and accepts the rest, so that they
+// start at boot. Every later reload is accepted or rejected as a whole.
 func (m *Manager) Reload() (*protocol.DaemonReloadResult, error) {
 	return m.reloadWithBuilder(core.Build)
 }
@@ -39,49 +44,76 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		return nil, err
 	}
 	defer finish()
-	loaded, result, err := m.parseUnitDir()
+	first := !m.loadAttempted
+	m.loadAttempted = true
+	reject := func(err error) (*protocol.DaemonReloadResult, error) {
+		m.rejectConfig(err.Error())
+		return nil, protocol.ErrFailed(err.Error())
+	}
+	loaded, skipped, result, err := m.parseUnitDir()
 	if err != nil {
-		return nil, err
+		return reject(err)
 	}
 	m.mu.Lock()
 	result.ConfigRevision = m.configRevision
 	m.mu.Unlock()
-	// A candidate is accepted as a whole. An invalid file is not a removal,
-	// and valid neighbours must not become visible from a rejected directory.
-	if len(result.Errors) != 0 {
+	// A reload candidate is accepted as a whole. An invalid file is not a
+	// removal, and valid neighbours must not become visible without it.
+	if len(result.Errors) != 0 && !first {
+		m.rejectConfig(rejectedReason(skipped))
 		return result, nil
+	}
+	if first {
+		loaded, result.Cycle, err = dropOrderingCycles(loaded, m.cfg.UserScope, skipped)
+		if err != nil {
+			return reject(err)
+		}
 	}
 
 	loaded = mergeBuiltins(loaded, m.cfg.UserScope)
-	if len(loaded) > maxManagedUnits {
-		return nil, protocol.ErrFailed("configuration exceeds 1024 units including builtins")
-	}
 	links, err := m.readEnabledLinks()
 	if err != nil {
-		return nil, protocol.ErrFailed(err.Error())
+		return reject(err)
 	}
 	accepted := make(map[string]bool, len(loaded))
 	for _, u := range loaded {
 		accepted[core.NormalizeName(u.Name)] = true
 	}
+	// Skipped names count too: they fit again once their files are corrected.
+	journalNames := sortedNames(accepted)
+	for name, s := range skipped {
+		if accepted[name] {
+			s.reason += "; the built-in target is used instead"
+		} else {
+			journalNames = append(journalNames, name)
+		}
+		s.enabled = len(enabledTargetsFrom(links, name)) > 0
+		skipped[name] = s
+	}
+	if len(journalNames) > maxManagedUnits {
+		return reject(errors.New("configuration exceeds 1024 units including builtins"))
+	}
+	unusable := unusableUnits(loaded, skipped)
 	// Lifecycle work continues during planning. Retry a bounded number of times
 	// if ownership changed; never publish a graph missing newly retained units.
 	for attempt := 0; attempt < 3; attempt++ {
 		m.mu.Lock()
 		snapshot := m.captureReloadOwnershipLocked(accepted)
 		m.mu.Unlock()
-		if len(loaded)+len(snapshot.retained) > maxManagedUnits {
-			return nil, protocol.ErrFailed("configuration exceeds 1024 units including retained ownership")
+		if len(journalNames)+len(snapshot.retained) > maxManagedUnits {
+			return reject(errors.New("configuration exceeds 1024 units including retained ownership"))
 		}
 		graphUnits := append([]*unit.Unit(nil), loaded...)
+		retainedNames := append([]string(nil), journalNames...)
 		for _, u := range snapshot.retained {
 			graphUnits = append(graphUnits, u)
-		}
-		journalNames := make([]string, 0, len(graphUnits))
-		for _, u := range graphUnits {
-			journalNames = append(journalNames, u.Name)
+			retainedNames = append(retainedNames, u.Name)
 		}
 		g, buildErr := build(withEnabledWants(graphUnits, links))
+		var boot *core.Graph
+		if buildErr == nil {
+			boot, buildErr = buildBootGraph(build, g, loaded, unusable, links)
+		}
 		cycle := ""
 		if buildErr == nil {
 			if c := g.OrderingCycle(); c != nil {
@@ -99,20 +131,28 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		}
 		if buildErr != nil {
 			m.mu.Unlock()
-			return nil, protocol.ErrFailed(buildErr.Error())
+			return reject(buildErr)
 		}
 		if cycle != "" {
 			result.Cycle = cycle
 			m.mu.Unlock()
+			m.rejectConfig("ordering cycle: " + cycle)
 			return result, nil
 		}
-		if err := m.journal.RetainNames(journalNames); err != nil {
+		if err := m.journal.RetainNames(retainedNames); err != nil {
 			m.mu.Unlock()
-			return nil, protocol.ErrFailed(err.Error())
+			return reject(err)
+		}
+		known := make(map[string]string)
+		for _, issue := range m.configIssuesLocked() {
+			known[issue.Unit] = issue.Reason
 		}
 		dropped := m.replaceLocked(loaded, g, links)
+		m.bootGraph, m.skipped, m.unusable, m.configError = boot, skipped, unusable, ""
+		issues := m.configIssuesLocked()
 		result.ConfigRevision = m.configRevision
 		m.mu.Unlock()
+		m.recordConfigIssues(issues, skipped, known)
 		var cleanupErr error
 		for _, td := range dropped {
 			if err := td.closeBlocking(); err != nil {
@@ -124,23 +164,25 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		}
 		result.Loaded = len(loaded)
 		if cleanupErr != nil {
-			return result, protocol.ErrFailed(cleanupErr.Error())
+			return result, protocol.ErrFailed("configuration reloaded, but removed units were not cleaned up: " + cleanupErr.Error())
 		}
 		return result, nil
 	}
 	return nil, &protocol.Error{Code: protocol.CodeBusy, Message: "configuration ownership changed during reload; retry"}
 }
 
-func (m *Manager) parseUnitDir() ([]*unit.Unit, *protocol.DaemonReloadResult, error) {
+// parseUnitDir returns the valid units, and the files that are not by name.
+func (m *Manager) parseUnitDir() ([]*unit.Unit, map[string]skippedUnit, *protocol.DaemonReloadResult, error) {
 	unitsPath := m.cfg.UnitsDir()
 	result := &protocol.DaemonReloadResult{}
 
 	entries, err := readOptionalDirectory(unitsPath)
 	if err != nil {
-		return nil, nil, protocol.ErrFailed(err.Error())
+		return nil, nil, nil, err
 	}
 
 	var loaded []*unit.Unit
+	skipped := make(map[string]skippedUnit)
 	fileCount := 0
 	errorBytes := 0
 	diagnosticsTruncated := false
@@ -167,53 +209,55 @@ func (m *Manager) parseUnitDir() ([]*unit.Unit, *protocol.DaemonReloadResult, er
 		}
 		fileCount++
 		if fileCount > maxManagedUnits {
-			return nil, nil, protocol.ErrFailed("configuration exceeds 1024 unit files")
+			return nil, nil, nil, errors.New("configuration exceeds 1024 unit files")
 		}
 		path := filepath.Join(unitsPath, name)
 		rep := unit.VerifyPath(path)
 		norm := core.NormalizeName(name)
 		if prev, ok := seen[norm]; ok {
-			addError(fmt.Sprintf("duplicate unit %q (%s and %s)", norm, prev, path))
+			message := fmt.Sprintf("duplicate unit %q (%s and %s)", norm, prev, path)
+			addError(message)
+			skipped[norm] = skippedUnit{path: prev, reason: cutText(message, maxConfigReasonBytes)}
 			continue
 		}
 		seen[norm] = path
-		if rep.HasError() {
-			for _, iss := range rep.Errors() {
+		problems := rep.Errors()
+		if len(problems) == 0 {
+			problems = m.scopeIssues(path, rep.Unit)
+		}
+		if len(problems) != 0 {
+			for _, iss := range problems {
 				addError(iss.String())
 			}
-			continue
-		}
-		if rep.Unit == nil {
-			addError(path + ": parse produced no unit")
-			continue
-		}
-		if m.cfg.UserScope && scmServiceName(rep.Unit) != "" {
-			addError(path + ": Type=scm is only supported in the system manager")
-			continue
-		}
-		if m.cfg.UserScope && scheduledTaskName(rep.Unit) != "" {
-			addError(path + ": Type=scheduled-task is only supported in the system manager")
-			continue
-		}
-		scopeFail := false
-		for _, iss := range unit.UserScopeIssues(rep.Unit, m.cfg.UserScope) {
-			addError(iss.String())
-			scopeFail = true
-		}
-		for _, iss := range unit.RegistryScopeIssues(rep.Unit, m.cfg.UserScope) {
-			addError(iss.String())
-			scopeFail = true
-		}
-		for _, iss := range unit.EventLogScopeIssues(rep.Unit, m.cfg.UserScope) {
-			addError(iss.String())
-			scopeFail = true
-		}
-		if scopeFail {
+			skipped[norm] = skippedFile(path, problems)
 			continue
 		}
 		loaded = append(loaded, rep.Unit)
 	}
-	return loaded, result, nil
+	// Neither file of a duplicate name is used, but the first was parsed above.
+	loaded = slices.DeleteFunc(loaded, func(u *unit.Unit) bool {
+		_, bad := skipped[core.NormalizeName(u.Name)]
+		return bad
+	})
+	return loaded, skipped, result, nil
+}
+
+// scopeIssues reports a valid unit that this kind of manager does not support.
+func (m *Manager) scopeIssues(path string, u *unit.Unit) []unit.Issue {
+	fail := func(message string) []unit.Issue {
+		return []unit.Issue{{Path: path, Severity: unit.SeverityError, Message: message}}
+	}
+	switch {
+	case u == nil:
+		return fail("parse produced no unit")
+	case m.cfg.UserScope && scmServiceName(u) != "":
+		return fail("Type=scm is only supported in the system manager")
+	case m.cfg.UserScope && scheduledTaskName(u) != "":
+		return fail("Type=scheduled-task is only supported in the system manager")
+	}
+	issues := unit.UserScopeIssues(u, m.cfg.UserScope)
+	issues = append(issues, unit.RegistryScopeIssues(u, m.cfg.UserScope)...)
+	return append(issues, unit.EventLogScopeIssues(u, m.cfg.UserScope)...)
 }
 
 // A genuinely absent directory is an empty candidate. On Windows ReadDir on

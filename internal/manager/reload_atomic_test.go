@@ -50,30 +50,6 @@ func TestInvalidReloadRetainsWholeAcceptedConfiguration(t *testing.T) {
 	}
 }
 
-func TestInvalidColdLoadAdmitsNoCandidateUnits(t *testing.T) {
-	m, err := New(Config{BaseDir: t.TempDir(), Launch: &fakeLauncher{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stopAll(m) })
-	if err := os.MkdirAll(m.cfg.UnitsDir(), 0700); err != nil {
-		t.Fatal(err)
-	}
-	writeUnit(t, m.cfg.UnitsDir(), "valid.service", "[Service]\nExecStart=C:\\Tools\\valid.exe\n")
-	writeUnit(t, m.cfg.UnitsDir(), "invalid.service", "[Service]\nType=invalid\n")
-	result, err := m.Reload()
-	if err != nil || len(result.Errors) == 0 {
-		t.Fatal("cold load did not report invalid candidate")
-	}
-	if _, err := m.Start(context.Background(), "valid.service"); err == nil {
-		t.Fatal("cold load admitted the valid subset of a rejected candidate")
-	}
-	list, err := m.ListUnits()
-	if err != nil || len(list.Units) != 0 {
-		t.Fatal("control did not expose the empty accepted configuration")
-	}
-}
-
 func TestCyclicReloadRetainsAcceptedGraph(t *testing.T) {
 	m := managerWith(t, &fakeLauncher{}, map[string]string{
 		"a.target": "[Unit]\nWants=b.target\nAfter=b.target\n",

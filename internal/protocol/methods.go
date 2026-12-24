@@ -270,7 +270,17 @@ type MachineStatus struct {
 	DaemonLogLastError      string        `json:"daemonLogLastError,omitempty"`
 	DaemonEvents            []DaemonEvent `json:"daemonEvents,omitempty"`
 
+	// State is "running", or "degraded" while the manager runs with a
+	// configuration problem: see ConfigError and ConfigIssues.
 	State string `json:"state"`
+	// ConfigError is why the last load or reload was not accepted. The
+	// configuration accepted before it, if any, is still in use.
+	ConfigError string `json:"configError,omitempty"`
+	// ConfigIssues are the units that cannot run as configured, by name. Status
+	// reports them; snapshot does not. ConfigIssuesOmitted counts those beyond
+	// the first 128; list-units has them all.
+	ConfigIssues        []ConfigIssue `json:"configIssues,omitempty"`
+	ConfigIssuesOmitted int           `json:"configIssuesOmitted,omitempty"`
 	// UnitDirectory is where this manager reads unit files. Status reports
 	// it; snapshot does not.
 	UnitDirectory  string               `json:"unitDirectory,omitempty"`
@@ -291,6 +301,12 @@ type MachineStatus struct {
 	// Empty means admission is not held for that reason. It clears only when
 	// the manager process restarts.
 	AdmissionHold string `json:"admissionHold,omitempty"`
+}
+
+// ConfigIssue is one unit that cannot run as configured.
+type ConfigIssue struct {
+	Unit   string `json:"unit"`
+	Reason string `json:"reason"`
 }
 
 // UserManagerStatus is a copied user-host decision, not a fresh kernel query.
@@ -383,8 +399,11 @@ type UnitStatus struct {
 	Description string `json:"description,omitempty"`
 	Kind        string `json:"kind"`
 	Path        string `json:"path,omitempty"`
+	// LoadState is "error" for a unit file that was left out at startup.
 	LoadState   string `json:"loadState"`
 	ActiveState string `json:"activeState"`
+	// ConfigError is why this unit cannot run as configured.
+	ConfigError string `json:"configError,omitempty"`
 	// SubState is the manager lifecycle phase; native proxy queries may overlay ActiveState.
 	SubState string `json:"subState,omitempty"`
 	// TerminationUncertain means owned resource cleanup is pending or unconfirmed.
