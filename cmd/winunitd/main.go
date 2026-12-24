@@ -190,13 +190,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if asService {
-		ch := make(chan runtime.SessionChange, 32)
+		sessionCh := make(chan struct{}, 1)
 		clockCh := make(chan struct{}, 1)
 		err := runtime.RunHostReady(func(ctx context.Context, ready func()) error {
-			return serveReady(ctx, *baseDir, stderr, ch, clockCh, ready)
-		}, func(sc runtime.SessionChange) {
+			return serveReady(ctx, *baseDir, stderr, sessionCh, clockCh, ready)
+		}, func() {
 			select {
-			case ch <- sc:
+			case sessionCh <- struct{}{}:
 			default:
 			}
 		}, func() {
@@ -214,8 +214,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ch := make(chan runtime.SessionChange, 32)
-	if err := serve(ctx, *baseDir, stderr, ch, nil); err != nil && !runtime.IsCancellation(err) {
+	if err := serve(ctx, *baseDir, stderr, nil, nil); err != nil && !runtime.IsCancellation(err) {
 		fmt.Fprintf(stderr, "winunitd: %v\n", err)
 		return 1
 	}

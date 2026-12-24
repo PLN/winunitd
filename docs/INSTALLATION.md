@@ -83,8 +83,9 @@ Do not run `winunitd install` or `winunitd uninstall` on a machine that uses
 this package. Those verbs are for a manual development service and do not
 own PATH or the event source.
 
-MSI recovery restarts the service three times, one second apart, including
-failures that are not crashes. The failure count resets after 49710 days.
+MSI recovery restarts the service one second after every failure, including
+failures that are not crashes, without a limit: Windows repeats the last of the
+three configured actions. The failure count resets after 49710 days.
 That is the largest day count the WiX utility extension can store. Manual
 `winunitd install` still uses an infinite failure-count reset. The package
 sets a 180-second preshutdown value.

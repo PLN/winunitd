@@ -98,23 +98,34 @@ const (
 	wtsDomainName = 7
 )
 
-func sessionUserSID(sessionID uint32) (string, error) {
+// sessionUser returns the account name of the session's user, empty when
+// nobody is signed in to it.
+func sessionUser(sessionID uint32) (string, error) {
 	user, err := querySessionString(sessionID, wtsUserName)
 	if err != nil {
 		return "", err
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return "", nil
 	}
 	domain, err := querySessionString(sessionID, wtsDomainName)
 	if err != nil {
 		return "", err
 	}
-	user = strings.TrimSpace(user)
-	domain = strings.TrimSpace(domain)
-	if user == "" {
-		return "", fmt.Errorf("session %d: empty username", sessionID)
+	if domain = strings.TrimSpace(domain); domain != "" {
+		return domain + `\` + user, nil
 	}
-	name := user
-	if domain != "" {
-		name = domain + `\` + user
+	return user, nil
+}
+
+func sessionUserSID(sessionID uint32) (string, error) {
+	name, err := sessionUser(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		return "", fmt.Errorf("session %d: empty username", sessionID)
 	}
 	info, err := LookupAccountName(name)
 	if err != nil {

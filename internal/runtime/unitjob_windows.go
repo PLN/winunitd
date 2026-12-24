@@ -20,6 +20,13 @@ const (
 	jobMsgNotificationLimit  = 11
 )
 
+// Completion keys on a job's port: Windows reports limits with limitKey, and
+// Close ends limitLoop with limitStopKey.
+const (
+	limitStopKey uintptr = iota
+	limitKey
+)
+
 type jobAssociateCompletionPort struct {
 	CompletionKey  uintptr
 	CompletionPort windows.Handle
@@ -216,14 +223,20 @@ func (j *UnitJob) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.iocp != 0 {
+		// End the loop before closing the port. Its next wait could otherwise
+		// use a handle number that already belongs to something else, and
+		// never return.
+		if j.limitDone != nil {
+			if err := windows.PostQueuedCompletionStatus(j.iocp, 0, limitStopKey, nil); err != nil {
+				return fmt.Errorf("stop job limit watch: %w", err)
+			}
+			<-j.limitDone
+			j.limitDone = nil
+		}
 		if err := windows.CloseHandle(j.iocp); err != nil {
 			return fmt.Errorf("close job completion port: %w", err)
 		}
 		j.iocp = 0
-		if j.limitDone != nil {
-			<-j.limitDone
-			j.limitDone = nil
-		}
 	}
 	if j.handle != 0 {
 		if err := windows.CloseHandle(j.handle); err != nil {
@@ -393,12 +406,11 @@ func (j *UnitJob) ResourceLimitHit() bool {
 		return true
 	}
 	j.mu.Lock()
-	h := j.handle
-	j.mu.Unlock()
-	if h == 0 {
+	defer j.mu.Unlock()
+	if j.handle == 0 {
 		return false
 	}
-	got, err := queryJobLimits(h)
+	got, err := queryJobLimits(j.handle)
 	if err != nil {
 		return false
 	}
@@ -416,7 +428,7 @@ func (j *UnitJob) startLimitWatch() error {
 	}
 	j.iocp = port // Own the port before association can fail.
 	assoc := jobAssociateCompletionPort{
-		CompletionKey:  1,
+		CompletionKey:  limitKey,
 		CompletionPort: port,
 	}
 	if _, err := windows.SetInformationJobObject(
@@ -443,7 +455,7 @@ func (j *UnitJob) limitLoop(port windows.Handle) {
 		var key uintptr
 		var ov *windows.Overlapped
 		err := windows.GetQueuedCompletionStatus(port, &qty, &key, &ov, windows.INFINITE)
-		if err != nil {
+		if err != nil || key == limitStopKey {
 			return
 		}
 		switch qty {

@@ -436,8 +436,8 @@ func TestUserHostReportsLogoffsToTheSystemManager(t *testing.T) {
 		OnSessionLogoff: func(id uint32) { mu.Lock(); got = append(got, id); mu.Unlock() },
 	})
 	ch := make(chan runtime.SessionChange, 4)
-	// Lock and disconnect never become a SessionChange (ParseSessionChange);
-	// a logon and a logoff do.
+	// Lock and disconnect never become a SessionChange (WatchSessions); a logon
+	// and a logoff do.
 	ch <- runtime.SessionChange{SessionID: 1, Logon: true}
 	ch <- runtime.SessionChange{SessionID: 2, Logon: false}
 	close(ch)

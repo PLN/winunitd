@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -197,8 +198,20 @@ func hasUserProfile(env []string) bool {
 	return false
 }
 
+// keeperWaitRetry is the pause after a wait on a live profile keeper failed.
+const keeperWaitRetry = time.Second
+
 func (s *AccountSession) watchKeeper(keeper UserManagerProc) {
-	_ = keeper.Wait(context.Background())
+	// The end of the keeper kills the unit's processes. A wait that failed, for
+	// example because Windows was short of resources, is not that end.
+	for {
+		err := keeper.Wait(context.Background())
+		var exited *ExitStatus
+		if err == nil || errors.As(err, &exited) || !keeper.Alive() {
+			break
+		}
+		time.Sleep(keeperWaitRetry)
+	}
 	s.plat.mu.Lock()
 	close(s.plat.keeperEnded)
 	onExit := s.plat.onExit

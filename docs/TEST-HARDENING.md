@@ -88,7 +88,7 @@ expanding the supported beta feature set.
 | --- | --- |
 | `TestPersistentMonthEndRecoveryAcrossEngineRestart` | Fire July 31, stop the engine, reopen its store with a new engine on September 1, coalesce the missed August 31 into one catch-up, and schedule October 31. A second reopen retains that catch-up; the next activation schedules December 31, skipping November's missing 31st. Callback joins make activation counts deterministic. |
 | `TestProcessLimitEventAndCleanup` | Admit one real process to a Windows job with ProcessLimit=1, reject another assignment, receive the actual completion-port notification, retain ResourceLimitHit after close, and confirm process cleanup. The rejected process remains separately owned by the fixture. |
-| `TestLimitLoopDeliveryAndPortClose` | Exercise all four recognized limit message kinds through a real completion port, repeated notifications, the public hit/channel observations, and bounded loop termination after port close. These injected messages complement the real process-limit event. |
+| `TestLimitLoopDeliveryAndStop` | Exercise all four recognized limit message kinds through a real completion port, repeated notifications, the public hit/channel observations, and that the loop ends on request while the port is still open. These injected messages complement the real process-limit event. |
 
 The timer store holds no open file handles. Engine Stop joins callbacks before
 the old store is discarded and OpenStore constructs the next instance. This

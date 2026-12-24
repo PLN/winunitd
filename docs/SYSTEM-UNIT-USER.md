@@ -50,9 +50,9 @@ unit as an ordinary user is that user's own manager
 
 ## Launch
 
-Each process a `User=` unit starts, the workload or its `ExecStop` command,
-has its own account session, opened by the launcher and released with the
-process:
+The launcher opens an account session for the workload of a `User=` unit and
+releases it when the last process on it ends. An `ExecStop` command normally
+runs on that same session (below). Opening one works as follows:
 
 1. Log the account on by trusted S4U, or with `UserLogon=session-or-s4u` take
    a signed-in session's token first ([session logon](#session-logon)), and
@@ -80,15 +80,15 @@ process:
    That releases this process's profile reference; the profile unloads once no
    other process of the account holds it.
 
-`ExecStop` logs on afresh, as the account in the definition that owns the
-invocation, so a reload that changed `User=` still stops the running invocation
-as the account it started with. Holding one logon for the whole invocation
-would avoid the second logon, but a oneshot with `RemainAfterExit=yes` would
-then keep a logon and the profile while no process runs. If the stop command
-cannot log on, stopping proceeds as when `ExecStop` fails. An S4U invocation
-stops by S4U even if its account has signed in since. An invocation on a
-session logon is the exception: its `ExecStop` does not log on, see
-[Session logon](#session-logon).
+`ExecStop` runs on the account session of the running invocation: the same
+logon, profile keeper and private desktop, so a reload that changed `User=`
+still stops it as the account it started with, and no domain controller is
+needed. Two cases open a session of their own. A completed oneshot with
+`RemainAfterExit=yes` holds no logon while no process runs, so its `ExecStop`
+logs on as a start does. When the profile keeper of an S4U invocation has
+ended, its `ExecStop` logs on by S4U again, even if the account has signed in
+since; for a session logon see [Session logon](#session-logon). If the stop
+command cannot log on, stopping proceeds as when `ExecStop` fails.
 
 The notify pipe of such a unit admits the resolved account. The launcher
 reports the main process and its job before the process runs, so the pipe
@@ -119,7 +119,7 @@ is duplicated as a primary token and the copy's session set to 0. From there
 the launch is steps 2 to 6 above, unchanged: the keeper adds a reference to the
 profile the sign-in loaded, and the process runs on the private desktop in the
 daemon and unit jobs. No token is cached; each workload opens its own, and
-only its `ExecStop` uses a copy of it (below).
+only its `ExecStop` uses it too (below).
 
 Fallback: when no session matches, or any step of the session path fails up
 to the account session being open (token, linked token, duplicate, session,
@@ -135,21 +135,22 @@ account session opened is an account error, to which `Restart=` applies, when
 its session has signed out; otherwise it stays a plain launch error, as for
 S4U.
 
-`ExecStop`: the stop command of an invocation on a session logon runs on a
-copy of that invocation's own token, duplicated from the token its account
-session holds, with a profile keeper, desktop and environment of its own that
-end with the stop command. It selects no session and logs on nowhere: the token
-stays valid after its session signed out and needs no domain controller, so
-`ExecStop` runs at sign-out and off the network too. If the copy or its account
-session cannot be opened, stopping proceeds as when `ExecStop` fails; there is
-no fallback to S4U. The invocation's account session is only read; the stop
-sequence closes it after the stop command, with the invocation's job.
+`ExecStop`: the stop command of an invocation on a session logon runs on that
+invocation's account session too. It selects no session and logs on nowhere:
+the token stays valid after its session signed out and needs no domain
+controller, so `ExecStop` runs at sign-out and off the network too. If the
+profile keeper has ended, the stop command gets a copy of the token, with a
+profile keeper, desktop and environment of its own that end with it. If that
+fails, stopping proceeds as when `ExecStop` fails; there is no fallback to S4U.
+The stop sequence closes the invocation's account session after the stop
+command, with the invocation's job.
 
 Sign-out: Windows does not end session-0 processes that hold a copy of a
 signed-in session's token when that session signs out, so the manager does.
-The logoff notifications the user host already receives, from the service
-control manager and the session poll, are passed to the system manager first;
-lock, unlock, disconnect and reconnect are not logoffs. An active invocation
+The manager compares the users of all sessions every two seconds, and at once
+when the service control manager reports a session event; a session that ended
+or lost its user signed out. The sign-out goes to the system manager before the user
+host. Lock, unlock, disconnect and reconnect change no user. An active invocation
 on that session's logon is stopped as a watchdog failure is: `ExecStop`, the
 job, the account session, then `Restart=` decides on a failed exit.
 A start that is still waiting for exit, readiness or publication has its job
@@ -161,8 +162,8 @@ active. The reason,
 the journal. Liveness is the token query and the SID comparison only: the
 logon session in LSA and the loaded profile outlive the sign-out.
 
-Limits. A logoff is missed only if the notification is dropped and Windows
-reuses the session ID within one poll interval; the invocation then keeps its
+Limits. A sign-out is missed only if its session ID is in use again by the next
+comparison and no change of user was seen; the invocation then keeps its
 logon until its next restart, a weakness user managers share. At machine
 shutdown users sign out before the service's preshutdown, so such a unit may
 get a sign-out stop and one S4U start before the ordered stop. A `User=`
