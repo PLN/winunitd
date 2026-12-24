@@ -128,6 +128,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		noteStartupFailure(baseDir, m, err)
 		return err
 	}
+	m.ReportUnclosedRun()
 	maintenanceLis, err := protocol.ListenPipe(protocol.MaintenancePipeName)
 	if err != nil {
 		_ = lis.Close()

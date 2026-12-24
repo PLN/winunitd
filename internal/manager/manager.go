@@ -32,7 +32,6 @@ type Manager struct {
 	launch               runtime.Launcher
 	journal              *journal.Store
 	daemonLog            *journal.DaemonLog
-	previousRun          string // why the previous run ended, when it did not end well
 	reloadSeq            uint64 // the last daemon-log record before the last accepted reload
 	engine               *timers.Engine
 	mu                   sync.Mutex
@@ -188,11 +187,6 @@ func New(cfg Config) (*Manager, error) {
 		m.pathExists = pathwatch.Exists
 	}
 	m.engine = timers.NewEngine(clk, store, m.onTimerElapsed)
-	m.previousRun = cfg.PreviousCrash
-	// The system manager ends its user managers without a close record.
-	if m.previousRun == "" && !cfg.UserScope && dlog.Unclosed() {
-		m.previousRun = "previous run ended without closing (killed, power loss, or no trace could be written)"
-	}
 	dlog.Record(journal.DaemonEvent{Code: journal.DaemonEventOpen, Reason: buildReason(version.Build())})
 	return m, nil
 }
@@ -252,6 +246,19 @@ func (m *Manager) RecordDaemonEvent(ev journal.DaemonEvent) {
 		return
 	}
 	m.daemonLog.Record(ev)
+}
+
+// ReportUnclosedRun records that the previous run ended without a close record,
+// unless its crash is known. Call it once this process has the control pipe:
+// before that, the run without a close record can be one that is still going.
+// It is not for a user manager, which the system manager ends without one.
+func (m *Manager) ReportUnclosedRun() {
+	if m.cfg.PreviousCrash == "" && m.daemonLog.Unclosed() {
+		m.RecordDaemonEvent(journal.DaemonEvent{
+			Code:   journal.DaemonEventStopFailed,
+			Reason: "previous run ended without closing (killed, power loss, or no trace could be written)",
+		})
+	}
 }
 
 // closeDaemonLog joins the writer after native cleanup. The wait is capped so

@@ -268,7 +268,8 @@ func (l *DaemonLog) RecordFields(fields map[string]string) {
 }
 
 // Record queues one event without waiting for the sink. Unknown codes and a
-// full queue increment the drop counters and return.
+// full queue increment the drop counters and return. The close record of a
+// manager always has room: without it a clean stop would look like a crash.
 func (l *DaemonLog) Record(ev DaemonEvent) {
 	if l == nil {
 		return
@@ -280,7 +281,8 @@ func (l *DaemonLog) Record(ev DaemonEvent) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.shutdown || len(l.queue) >= maxDaemonQueueRecords || l.queued+len(line) > maxDaemonQueueBytes {
+	full := len(l.queue) >= maxDaemonQueueRecords || l.queued+len(line) > maxDaemonQueueBytes
+	if l.shutdown || (full && ev.Code != DaemonEventClose) {
 		l.droppedRecords++
 		l.droppedBytes += uint64(len(line))
 		return

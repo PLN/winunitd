@@ -142,6 +142,33 @@ func TestDaemonLogQueueHoldsALoadOfLongReasons(t *testing.T) {
 	}
 }
 
+// Without its close record a clean stop would look like a crash.
+func TestDaemonLogFullQueueKeepsTheCloseRecord(t *testing.T) {
+	root := t.TempDir()
+	release := make(chan struct{})
+	log, err := OpenDaemonLog(root, func([]byte) error { <-release; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Record(DaemonEvent{Code: DaemonEventOpen})
+	for log.Stats().DroppedRecords == 0 {
+		log.Record(DaemonEvent{Code: DaemonEventConfigurationWarning, Reason: "file invalid"})
+	}
+	log.Record(DaemonEvent{Code: DaemonEventClose})
+	close(release)
+	if err := log.CloseContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := OpenDaemonLog(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = next.CloseContext(context.Background()) }()
+	if next.Unclosed() {
+		t.Fatal("the close record was dropped")
+	}
+}
+
 func TestDaemonLogEmitterSurvivesWriteFailure(t *testing.T) {
 	root := t.TempDir()
 	log, err := OpenDaemonLog(root, func([]byte) error {

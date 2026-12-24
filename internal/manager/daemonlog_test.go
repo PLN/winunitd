@@ -337,13 +337,23 @@ func TestFirstLoadReportsHowThePreviousRunEnded(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var got []string
-			for _, ev := range machineStatus(t, m).DaemonEvents {
-				if strings.HasPrefix(ev.Reason, "previous run") {
-					got = append(got, ev.Reason)
+			previous := func() string {
+				var got []string
+				for _, ev := range machineStatus(t, m).DaemonEvents {
+					if strings.HasPrefix(ev.Reason, "previous run") {
+						got = append(got, ev.Reason)
+					}
 				}
+				return strings.Join(got, "\n")
 			}
-			if strings.Join(got, "\n") != tc.want {
+			// Until the control pipe is taken, that run can still be going.
+			if got := previous(); got != tc.crash {
+				t.Fatalf("events %q before the control pipe, want %q", got, tc.crash)
+			}
+			if !tc.userScope {
+				m.ReportUnclosedRun()
+			}
+			if got := previous(); got != tc.want {
 				t.Fatalf("events %q, want %q", got, tc.want)
 			}
 		})
