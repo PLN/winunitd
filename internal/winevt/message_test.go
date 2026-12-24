@@ -36,16 +36,20 @@ func TestRenderAndRedactDaemonEvents(t *testing.T) {
 		Code:   journal.DaemonEventStartupFailed,
 		Reason: "rejected Environment=TOKEN=1",
 	})
-	if insert != "" {
-		t.Fatalf("environment assignment survived: %q", insert)
+	if insert != withheld {
+		t.Fatalf("environment assignment: %q", insert)
 	}
 	_, _, insert = Format(journal.DaemonEventView{
 		Code:   journal.DaemonEventLifecycleRejected,
 		Unit:   "work.service",
 		Reason: "store-uri=example",
 	})
-	if insert != "" {
-		t.Fatalf("store uri survived: %q", insert)
+	if insert != "work.service "+withheld {
+		t.Fatalf("store uri: %q", insert)
+	}
+	// An event without a reason has none to point to.
+	if _, _, insert = Format(journal.DaemonEventView{Code: journal.DaemonEventStopFailed}); insert != "" {
+		t.Fatalf("empty reason: %q", insert)
 	}
 	remaining := -2
 	burst := 3
@@ -75,7 +79,7 @@ func TestEmitStartupFailureDropsSecrets(t *testing.T) {
 	t.Cleanup(func() { reportEvent = prev })
 	secret := "pass" + "word=hunter2"
 	EmitStartupFailure("open failed " + secret)
-	if gotID != IDStartupFailed || gotInsert != "" {
+	if gotID != IDStartupFailed || strings.Contains(gotInsert, "hunter2") || !strings.Contains(gotInsert, "withheld") {
 		t.Fatalf("emitted id=%d insert=%q", gotID, gotInsert)
 	}
 	// The build identity on daemon.open stays in the daemon log; the event

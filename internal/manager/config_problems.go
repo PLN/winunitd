@@ -25,7 +25,6 @@ const (
 type skippedUnit struct {
 	path    string
 	reason  string
-	line    int
 	enabled bool
 }
 
@@ -38,7 +37,7 @@ func skippedFile(path string, issues []unit.Issue) skippedUnit {
 	if more := len(issues) - 1; more > 0 {
 		reason += " (and " + counted(more, "more error") + ")"
 	}
-	return skippedUnit{path: path, reason: reason, line: first.Line}
+	return skippedUnit{path: path, reason: reason}
 }
 
 // dropOrderingCycles moves the unit files in an ordering cycle from files to
@@ -164,10 +163,10 @@ func (m *Manager) rejectConfig(reason string) {
 	if m.configRevision == "" {
 		text = "no units loaded"
 	}
-	m.configError = cutText(text+": "+reason, maxConfigReasonBytes)
-	full := m.configError
+	text += ": " + reason
+	m.configError = cutText(text, maxConfigReasonBytes)
 	m.mu.Unlock()
-	m.recordConfigWarning("", full, text+", see winctl status")
+	m.recordConfigWarning("", text)
 }
 
 // rejectedReason summarizes a candidate that has bad unit files.
@@ -232,7 +231,7 @@ func (m *Manager) notLoadedLocked(name string) error {
 
 // recordConfigIssues writes the problems of an accepted load to the daemon log
 // and the Windows event log. Those already known before it are not repeated.
-func (m *Manager) recordConfigIssues(issues []protocol.ConfigIssue, skipped map[string]skippedUnit, before map[string]string) {
+func (m *Manager) recordConfigIssues(issues []protocol.ConfigIssue, before map[string]string) {
 	recorded, left := 0, 0
 	for _, issue := range issues {
 		if before[issue.Unit] == issue.Reason {
@@ -243,14 +242,10 @@ func (m *Manager) recordConfigIssues(issues []protocol.ConfigIssue, skipped map[
 			continue
 		}
 		recorded++
-		fallback := "configuration error, see winctl status"
-		if line := skipped[issue.Unit].line; line > 0 {
-			fallback = fmt.Sprintf("configuration error at line %d, see winctl status", line)
-		}
-		m.recordConfigWarning(issue.Unit, issue.Reason, fallback)
+		m.recordConfigWarning(issue.Unit, issue.Reason)
 	}
 	if left > 0 {
-		m.recordConfigWarning("", counted(left, "more unit")+" with a configuration problem, see winctl status", "")
+		m.recordConfigWarning("", counted(left, "more unit")+" with a configuration problem, see winctl status")
 	}
 }
 
@@ -266,32 +261,11 @@ func (m *Manager) warnStopConflict(plan *core.Transaction) {
 		kind = "After/Before"
 	}
 	text := fmt.Sprintf("stop order conflict with %s (%s), waits ignored in this stop: %d", c.Other, kind, c.Dropped)
-	m.recordConfigWarning(c.Unit, text, "stop order conflict")
+	m.recordConfigWarning(c.Unit, text)
 }
 
-func (m *Manager) recordConfigWarning(name, reason, fallback string) {
-	name = cutText(name, journal.MaxDaemonReasonBytes/2)
-	m.RecordDaemonEvent(journal.DaemonEvent{
-		Code: journal.DaemonEventConfigurationWarning, Unit: name,
-		Reason: configWarningReason(name, reason, fallback),
-	})
-}
-
-// configWarningReason fits a problem into the daemon log and event 1006. Both
-// drop a text that is too long or looks like it quotes a unit file, and the
-// event holds the unit name and the reason together. The fallback replaces a
-// text they would drop, so that a record never lacks a reason.
-func configWarningReason(name, reason, fallback string) string {
-	room := journal.MaxDaemonReasonBytes
-	prefix := ""
-	if name != "" {
-		prefix = name + " "
-	}
-	reason = cutText(reason, room-len(prefix))
-	if _, ok := journal.PublicDetail(prefix + reason); ok {
-		return reason
-	}
-	return fallback
+func (m *Manager) recordConfigWarning(name, reason string) {
+	m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventConfigurationWarning, Unit: name, Reason: reason})
 }
 
 // cutText shortens s to at most limit bytes of valid UTF-8.

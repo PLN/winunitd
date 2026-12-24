@@ -13,8 +13,12 @@ func Emit(view journal.DaemonEventView) {
 }
 
 // EmitStartupFailure reports a startup failure when the daemon log cannot be
-// opened. The same redaction rules apply. Reporting errors are ignored.
+// opened. The same filter applies, but there is no log to point to. Reporting
+// errors are ignored.
 func EmitStartupFailure(reason string) {
-	cleaned, _ := journal.PublicDetail(reason)
-	reportEvent(IDStartupFailed, KindError, cleaned)
+	text, ok := journal.PublicDetail(reason)
+	if !ok {
+		text = "The reason was withheld from this log; run winunitd in a console to see it."
+	}
+	reportEvent(IDStartupFailed, KindError, text)
 }

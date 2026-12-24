@@ -15,9 +15,9 @@ import (
 	"unicode/utf8"
 )
 
-// MaxDaemonReasonBytes is the longest reason the daemon log keeps; a longer one
-// is omitted.
-const MaxDaemonReasonBytes = maxDaemonFieldBytes
+// MaxDaemonReasonBytes is the longest reason the daemon log keeps, including the
+// mark of the cut that shortens a longer one.
+const MaxDaemonReasonBytes = 1024
 
 const (
 	// DaemonDirName is the machine-data child that holds the daemon log.
@@ -41,19 +41,21 @@ const (
 	DaemonEventConfigurationWarning = "configuration.warning"
 
 	maxDaemonQueueRecords = 32
-	maxDaemonQueueBytes   = 16 << 10
+	maxDaemonQueueBytes   = 64 << 10
 	maxDaemonFieldBytes   = 160
-	maxDaemonRecordBytes  = 1024
+	maxDaemonRecordBytes  = 4096
+	maxPublicDetailBytes  = 160
 	maxDaemonFileBytes    = 256 << 10
 	maxDaemonRecent       = 16
-	maxDaemonTailBytes    = 16 << 10
+	maxDaemonTailBytes    = 64 << 10
 	daemonLogVersion      = 1
 )
 
 // DaemonEvent is a structured daemon diagnostic. Only the fields below are
-// persisted. Unknown map keys passed through RecordFields are ignored.
-// Environment assignments, credential or store URIs, and parser dumps are
-// omitted rather than truncated.
+// persisted. Unknown map keys passed through RecordFields are ignored. Texts
+// are kept as one line and cut when they are too long. Only SYSTEM,
+// Administrators and the manager's own account can read the file; what goes to
+// the Windows Application log passes PublicDetail.
 type DaemonEvent struct {
 	Code                string
 	Unit                string
@@ -152,7 +154,7 @@ func DaemonLogPath(root string) string {
 
 // OpenDaemonLog creates a protected log inside root. write, when non-nil, runs
 // in the writer before the file write so tests can stall or fail the sink.
-// A nil log accepts nothing. Open reads at most 16 KiB of an existing tail so
+// A nil log accepts nothing. Open reads at most 64 KiB of an existing tail so
 // a restart can show recent records; that read is not on the status path.
 func OpenDaemonLog(root string, write func([]byte) error) (*DaemonLog, error) {
 	if strings.TrimSpace(root) == "" {
@@ -259,8 +261,8 @@ func (l *DaemonLog) RecordFields(fields map[string]string) {
 	l.Record(ev)
 }
 
-// Record queues one event without waiting for the sink. Unknown codes and
-// oversized or forbidden payloads increment the drop counters and return.
+// Record queues one event without waiting for the sink. Unknown codes and a
+// full queue increment the drop counters and return.
 func (l *DaemonLog) Record(ev DaemonEvent) {
 	if l == nil {
 		return
@@ -365,10 +367,7 @@ func (l *DaemonLog) noteError(err error) {
 	if err == nil {
 		return
 	}
-	msg := err.Error()
-	if textForbidden(msg) || looksLikeParserDump(msg) || len(msg) > maxDaemonFieldBytes || !utf8.ValidString(msg) {
-		msg = "daemon log write failed"
-	}
+	msg := oneLine(err.Error(), MaxDaemonReasonBytes)
 	l.mu.Lock()
 	l.errors++
 	l.lastError = msg
@@ -599,7 +598,7 @@ func encodeDaemonEvent(ev DaemonEvent) ([]byte, DaemonEventView, bool) {
 		LoadState:      cleanDaemonField(ev.LoadState),
 		ActiveState:    cleanDaemonField(ev.ActiveState),
 		Health:         cleanDaemonField(ev.Health),
-		Reason:         cleanDaemonReason(ev.Reason),
+		Reason:         oneLine(ev.Reason, MaxDaemonReasonBytes),
 		RestartAttempt: ev.RestartAttempt,
 	}
 	if ev.HasStartLimit {
@@ -611,12 +610,12 @@ func encodeDaemonEvent(ev DaemonEvent) ([]byte, DaemonEventView, bool) {
 		rec.StartLimitRemaining = &remaining
 	}
 	line, err := json.Marshal(rec)
-	if err != nil || payloadForbidden(line) {
-		rec.Unit, rec.InvocationID, rec.OperationID = "", "", ""
-		rec.ConfigRevision, rec.LoadState, rec.ActiveState, rec.Health, rec.Reason = "", "", "", "", ""
+	for err == nil && len(line) > maxDaemonRecordBytes && len(rec.Reason) > 16 {
+		// JSON writes some characters as six bytes.
+		rec.Reason = oneLine(rec.Reason, len(rec.Reason)*3/4)
 		line, err = json.Marshal(rec)
 	}
-	if err != nil || len(line) > maxDaemonRecordBytes || payloadForbidden(line) {
+	if err != nil || len(line) > maxDaemonRecordBytes {
 		return nil, DaemonEventView{}, false
 	}
 	return line, viewFromRecord(rec), true
@@ -631,30 +630,30 @@ func knownDaemonCode(code string) bool {
 	}
 }
 
-func cleanDaemonField(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > maxDaemonFieldBytes || textForbidden(s) || !utf8.ValidString(s) {
-		return ""
+func cleanDaemonField(s string) string { return oneLine(s, maxDaemonFieldBytes) }
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\x00", " ")
+
+// oneLine makes s one line of valid UTF-8 of at most limit bytes, including the
+// mark of a cut. Its own result comes back unchanged.
+func oneLine(s string, limit int) string {
+	const mark = "…"
+	s = strings.TrimSpace(strings.ToValidUTF8(lineBreaks.Replace(s), "\uFFFD"))
+	if len(s) <= limit {
+		return s
 	}
-	return s
+	return strings.ToValidUTF8(s[:limit-len(mark)], "") + mark
 }
 
-func cleanDaemonReason(s string) string {
-	s = cleanDaemonField(s)
-	if looksLikeParserDump(s) {
-		return ""
-	}
-	return s
-}
-
-// PublicDetail is the reason text safe to show outside the daemon log.
-// Empty, oversized, and forbidden strings are omitted.
+// PublicDetail is the reason text that may leave the daemon log for the Windows
+// Application log, which more accounts can read. Empty, long, and forbidden
+// strings are omitted.
 func PublicDetail(s string) (string, bool) {
-	cleaned := cleanDaemonReason(s)
-	if cleaned == "" {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxPublicDetailBytes || !utf8.ValidString(s) || textForbidden(s) || looksLikeParserDump(s) {
 		return "", false
 	}
-	return cleaned, true
+	return s, true
 }
 
 func textForbidden(s string) bool {
@@ -671,10 +670,6 @@ func textForbidden(s string) bool {
 		}
 	}
 	return false
-}
-
-func diagnosticForbidden(s string) bool {
-	return textForbidden(s) || looksLikeParserDump(s)
 }
 
 func secretFragments() []string {
@@ -695,13 +690,6 @@ func looksLikeParserDump(s string) bool {
 		}
 	}
 	return false
-}
-
-func payloadForbidden(b []byte) bool {
-	if len(b) == 0 || bytes.Contains(b, []byte{'\n'}) || bytes.Contains(b, []byte{'\r'}) {
-		return true
-	}
-	return textForbidden(string(b))
 }
 
 func viewFromRecord(rec daemonRecord) DaemonEventView {
@@ -759,9 +747,6 @@ func readDaemonTail(f *os.File) []DaemonEventView {
 }
 
 func decodeDaemonEvent(line []byte) (DaemonEventView, bool) {
-	if payloadForbidden(line) {
-		return DaemonEventView{}, false
-	}
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	var rec daemonRecord
@@ -778,7 +763,7 @@ func decodeDaemonEvent(line []byte) (DaemonEventView, bool) {
 	if cleanDaemonField(rec.Unit) != rec.Unit || cleanDaemonField(rec.InvocationID) != rec.InvocationID ||
 		cleanDaemonField(rec.OperationID) != rec.OperationID || cleanDaemonField(rec.ConfigRevision) != rec.ConfigRevision ||
 		cleanDaemonField(rec.LoadState) != rec.LoadState || cleanDaemonField(rec.ActiveState) != rec.ActiveState ||
-		cleanDaemonField(rec.Health) != rec.Health || cleanDaemonReason(rec.Reason) != rec.Reason {
+		cleanDaemonField(rec.Health) != rec.Health || oneLine(rec.Reason, MaxDaemonReasonBytes) != rec.Reason {
 		return DaemonEventView{}, false
 	}
 	return viewFromRecord(rec), true

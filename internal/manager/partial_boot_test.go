@@ -398,21 +398,3 @@ func TestManyBrokenUnitsAreCountedInTheDaemonLog(t *testing.T) {
 		t.Fatalf("dropped %d records", stats.DroppedRecords)
 	}
 }
-
-// The daemon log and the event drop some texts. A record keeps a reason anyway.
-func TestConfigWarningReasonIsAlwaysAccepted(t *testing.T) {
-	const fallback = "configuration error at line 4, see winctl status"
-	for _, tc := range []struct{ name, reason, want string }{
-		{"db.service", "requires missing db.service", "requires missing db.service"},
-		{"backup.timer", `invalid OnCalendar "02:00:00" at line 4`, fallback},
-		{"web.service", "invalid probe http://127.0.0.1/health at line 4", fallback},
-	} {
-		if got := configWarningReason(tc.name, tc.reason, fallback); got != tc.want {
-			t.Errorf("%q: %q, want %q", tc.reason, got, tc.want)
-		}
-	}
-	long := configWarningReason("db.service", strings.Repeat("é", 300), fallback)
-	if _, ok := journal.PublicDetail("db.service " + long); !ok || !strings.HasPrefix(long, "é") {
-		t.Fatalf("long reason: %q", long)
-	}
-}

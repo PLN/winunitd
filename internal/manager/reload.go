@@ -152,7 +152,7 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		issues := m.configIssuesLocked()
 		result.ConfigRevision = m.configRevision
 		m.mu.Unlock()
-		m.recordConfigIssues(issues, skipped, known)
+		m.recordConfigIssues(issues, known)
 		var cleanupErr error
 		for _, td := range dropped {
 			if err := td.closeBlocking(); err != nil {

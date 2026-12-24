@@ -96,7 +96,7 @@ func substitute(tmpl string, inserts []string) string {
 }
 
 // Format maps one accepted daemon-log view to an event. Unknown codes return
-// id 0. Insertion text uses the same public-detail rules as the daemon log.
+// id 0. A text that may not appear in this log is replaced by where to find it.
 func Format(view journal.DaemonEventView) (id uint32, kind Kind, insert string) {
 	switch view.Code {
 	case journal.DaemonEventOpen:
@@ -108,9 +108,9 @@ func Format(view journal.DaemonEventView) (id uint32, kind Kind, insert string) 
 	case journal.DaemonEventStopFailed:
 		return IDStopFailed, KindError, detail(view.Reason)
 	case journal.DaemonEventLifecycleRejected:
-		return IDLifecycleRejected, KindWarning, detail(joinDetail(view.Unit, view.Reason))
+		return IDLifecycleRejected, KindWarning, unitDetail(view.Unit, view.Reason)
 	case journal.DaemonEventConfigurationWarning:
-		return IDConfiguration, KindWarning, detail(joinDetail(view.Unit, view.Reason))
+		return IDConfiguration, KindWarning, unitDetail(view.Unit, view.Reason)
 	case journal.DaemonEventStartLimit:
 		return IDStartLimit, KindWarning, detail(startLimitDetail(view))
 	default:
@@ -118,12 +118,25 @@ func Format(view journal.DaemonEventView) (id uint32, kind Kind, insert string) 
 	}
 }
 
+const withheld = "details in winctl status and daemon.log"
+
 func detail(s string) string {
-	cleaned, ok := journal.PublicDetail(s)
-	if !ok {
+	if strings.TrimSpace(s) == "" {
 		return ""
 	}
-	return cleaned
+	if text, ok := journal.PublicDetail(s); ok {
+		return text
+	}
+	return withheld
+}
+
+// unitDetail keeps the unit's name when only the reason is withheld.
+func unitDetail(unit, reason string) string {
+	text := detail(joinDetail(unit, reason))
+	if name := detail(unit); text == withheld && name != withheld {
+		return joinDetail(name, withheld)
+	}
+	return text
 }
 
 func joinDetail(unit, reason string) string {

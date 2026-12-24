@@ -63,7 +63,7 @@ func noteStopFailure(base string, err error) {
 		if len(events) == maxStopFailures {
 			break
 		}
-		if reason := stopFailureReason(line); reason != "" {
+		if reason := strings.TrimSpace(line); reason != "" {
 			events = append(events, journal.DaemonEvent{Code: journal.DaemonEventStopFailed, Reason: reason})
 		}
 	}
@@ -99,20 +99,4 @@ func runBounded(ctx context.Context, steps ...func()) {
 			return
 		}
 	}
-}
-
-// stopFailureReason fits one failure into the log's reason field, which drops
-// longer text altogether.
-func stopFailureReason(line string) string {
-	line = strings.TrimSpace(line)
-	if len(line) > journal.MaxDaemonReasonBytes {
-		line = strings.ToValidUTF8(line[:journal.MaxDaemonReasonBytes], "")
-	}
-	if line == "" {
-		return ""
-	}
-	if reason, ok := journal.PublicDetail(line); ok {
-		return reason
-	}
-	return "a failure whose text the log does not accept"
 }
