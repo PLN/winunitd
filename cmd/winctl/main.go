@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -1070,11 +1071,13 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		}
 		if u.StartedAt != "" {
 			fmt.Fprintf(c.stdout, "    Started: %s\n", localTime(u.StartedAt))
+		}
+		if u.StartedAt != "" || u.Restarts != 0 {
 			fmt.Fprintf(c.stdout, "   Restarts: %d\n", u.Restarts)
 		}
 		if u.LastExitAt != "" {
 			exit := u.LastExitReason
-			if u.LastExitCode != nil && !strings.Contains(exit, "exit status ") {
+			if u.LastExitCode != nil && !tellsExit(exit, *u.LastExitCode) {
 				exit = strings.TrimPrefix(fmt.Sprintf("%s; exit status %d", exit, *u.LastExitCode), "; ")
 			}
 			fmt.Fprintf(c.stdout, "  Last exit: %s; %s\n", localTime(u.LastExitAt), exit)
@@ -1162,6 +1165,14 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		return 0
 	}
 	return 0
+}
+
+// tellsExit reports whether reason already has the exit code of the main
+// process, and not only one of its ExecStop= program.
+func tellsExit(reason string, code uint32) bool {
+	return slices.ContainsFunc(strings.Split(reason, "; "), func(part string) bool {
+		return !strings.HasPrefix(part, "ExecStop: ") && strings.HasSuffix(part, fmt.Sprintf("exit status %d", code))
+	})
 }
 
 // localTime shows a time from the manager in the time zone of the reader.

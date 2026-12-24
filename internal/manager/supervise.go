@@ -79,6 +79,7 @@ func (m *Manager) performLaunch(effect *launchEffect) launchResult {
 		if cleanupErr == nil && evicted.Alive() {
 			cleanupErr = fmt.Errorf("process remains alive after previous invocation cleanup")
 		}
+		m.sawExit(name, evicted)
 		stillOwned := m.applyPreviousCleanup(effect, cleanupErr)
 		if cleanupErr != nil {
 			return reportLaunch(fmt.Errorf("previous invocation cleanup: %w", cleanupErr))
@@ -208,7 +209,8 @@ func (m *Manager) launchProcess(effect *launchEffect) launchResult {
 			// The launcher could not finish cleanup after process creation.
 			// This operation retains the record, and the unit lock excludes a
 			// replacement. Preserve ownership even if stop/close overtook it.
-			m.retainLaunchFailure(effect, proc, pid)
+			m.retainLaunchFailure(effect, proc, pid, created)
+			m.sawExit(name, proc)
 			m.attachMainCapture(effect, proc, inv)
 		}
 		result := reportLaunch(err, launchFault{"notification cleanup", m.closeNotify(name)})

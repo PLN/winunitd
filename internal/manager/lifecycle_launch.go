@@ -28,6 +28,8 @@ type launchEffect struct {
 	planned      *plannedStart   // nil for a restart by Restart=
 	operation    context.Context // the accepted operation, or the restart worker
 	ctx          context.Context // ends with operation, and by stop, shutdown and close through startCancel
+	recovery     bool            // by Restart=
+	triggered    bool            // by a timer or a watch
 }
 
 func (e *launchEffect) native() bool {
@@ -241,16 +243,15 @@ func (m *Manager) admitLaunchLocked(ctx context.Context, name string, planned *p
 	if rt.state != core.Active || evicted != nil {
 		rt.step(core.EventStartRequested)
 	}
-	if evicted != nil {
-		// Its watcher finds a newer invocation and leaves it alone.
-		rt.noteEnd(m.now(), endVerb(false), rt.history.exitText())
-	}
-	rt.beginAttempt(m.now(), recovery, triggered)
+	if evicted == nil {
+		rt.beginAttempt(m.now(), recovery, triggered)
+	} // or else once its cleanup has told how it ended
 	launchCtx, cancel := context.WithCancel(ctx)
 	rt.startCancel = cancel
 	return &launchEffect{
 		owner: runtimeIdentity{name: name, record: rt, gen: rt.gen}, unit: definition, revision: revision,
 		previous: evicted, previousUnit: owned, planned: planned, operation: ctx, ctx: launchCtx,
+		recovery: recovery, triggered: triggered,
 	}, nil
 }
 
@@ -290,6 +291,10 @@ func (m *Manager) applyPreviousCleanup(effect *launchEffect, err error) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := effect.owner.record
+	// The watcher of the previous process leaves a newer invocation alone.
+	rt.noteExit(m.now())
+	rt.settleEnd(m.now())
+	rt.beginAttempt(m.now(), effect.recovery, effect.triggered)
 	if m.closed || !effect.owner.currentLocked(m) || !rt.sameOp(effect.owner.gen, effect.previous) {
 		return false
 	}
@@ -364,7 +369,7 @@ func (m *Manager) adoptLaunchNotify(effect *launchEffect, notify *notifyRuntime)
 	return true
 }
 
-func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process, pid int) {
+func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process, pid int, created time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// The retained record and unit gate exclude removal/replacement. Adopt
@@ -372,6 +377,7 @@ func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process
 	rt := effect.owner.record
 	rt.proc = proc
 	rt.mainPID = pid
+	rt.history.beginRun(pid, created)
 	rt.setCleanup(cleanupWorkload, true)
 }
 
@@ -386,7 +392,7 @@ func (m *Manager) adoptProcess(effect *launchEffect, proc runtime.Process, pid i
 	rt.proc = proc
 	rt.mainPID = pid
 	rt.terminated = false
-	rt.history.runStart, rt.history.startedAt = created, created
+	rt.history.beginRun(pid, created)
 	accepted := !m.closed && !rt.stopping && effect.owner.currentLocked(m)
 	if accepted && effect.unit.Service.Type == unit.TypeOneshot {
 		rt.noteStarted(created) // its start succeeds when it has ended

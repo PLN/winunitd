@@ -229,7 +229,7 @@ func TestDaemonLogRejectsSymlinkEscape(t *testing.T) {
 func TestRecordDiagnosticKeepsTheWholeText(t *testing.T) {
 	s := testStore(t)
 	s.RecordDiagnostic("work.service", "inv", "rejected Environment=TOKEN=1")
-	s.RecordNote("work.service", "inv", "exited: exit status 1; ExecStop: dial 127.0.0.1:8080:\r\nrefused")
+	s.RecordNote(time.Now(), "work.service", "inv", "exited: exit status 1; ExecStop: dial 127.0.0.1:8080:\r\nrefused")
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

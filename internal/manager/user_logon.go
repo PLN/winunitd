@@ -81,7 +81,7 @@ func (m *Manager) adoptLaunchLogon(effect *launchEffect, proc runtime.Process, s
 		note = fmt.Sprintf("logon: session %d", session)
 	}
 	if !rt.history.looping || note != rt.history.logon {
-		rt.note(note)
+		rt.note(rt.history.runStart, note)
 	}
 	rt.history.logon = note
 	if missed {

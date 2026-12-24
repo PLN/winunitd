@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 )
@@ -18,6 +19,7 @@ const (
 	loopInterval  = 10 * time.Minute // between two summaries
 	maxExitReason = 1024
 	startFailed   = "start failed"
+	notEnded      = "could not be ended"
 	stopRequested = "stopped by request"
 	historyTime   = "2006-01-02 15:04:05"
 )
@@ -33,6 +35,7 @@ type unitHistory struct {
 
 	// The current attempt. The invocation is empty until the attempt has one,
 	// and runStart is zero until it has a process.
+	recovery   bool // an automatic restart
 	invocation string
 	runStart   time.Time
 	runEnd     time.Time // when the process was first seen to have ended
@@ -45,24 +48,26 @@ type unitHistory struct {
 	since   time.Time // when the lines, or the last summary, stopped
 	last    string    // the last end, for the summary
 	held    string    // the line of an end that is not known to restart yet
-	logon   string    // the last logon noted
+	heldAt  time.Time
+	logon   string // the last logon noted
 	looping bool
 }
 
-func (rt *unitRuntime) note(text string) {
+// note writes a line with the time of what it tells, which can be earlier than
+// the decision that writes it.
+func (rt *unitRuntime) note(at time.Time, text string) {
 	name := ""
 	if rt.unit != nil {
 		name = rt.unit.Name
 	}
-	rt.diagnostics.RecordNote(name, rt.history.invocation, text)
+	rt.diagnostics.RecordNote(at, name, rt.history.invocation, text)
 }
 
 // beginAttempt opens the history of an admitted launch. A timer or watch start
-// is neither a restart nor a start by hand.
+// is neither a restart nor a start by hand: it ends the loop, but not the count.
 func (rt *unitRuntime) beginAttempt(now time.Time, recovery, triggered bool) {
 	h := &rt.history
-	switch {
-	case recovery:
+	if recovery {
 		h.restarts++
 		h.quick++
 		if h.quick > loopRestarts && !h.looping {
@@ -71,27 +76,35 @@ func (rt *unitRuntime) beginAttempt(now time.Time, recovery, triggered bool) {
 		if h.looping {
 			h.untold++
 		}
-	case !triggered:
+	} else {
 		rt.endLoop(now)
-		h.restarts = 0
+		if !triggered {
+			h.restarts = 0
+		}
 	}
-	h.clearRun()
+	h.recovery, h.invocation = recovery, ""
+	h.runStart, h.runEnd, h.runCode, h.runTold = time.Time{}, time.Time{}, nil, false
 }
 
-func (h *unitHistory) clearRun() {
-	h.invocation, h.runStart, h.runEnd, h.runCode, h.runTold = "", time.Time{}, time.Time{}, nil, false
+// beginRun records the creation of the attempt's process. A failed launch can
+// leave handles without a process, which neither starts nor ends.
+func (h *unitHistory) beginRun(pid int, created time.Time) {
+	if pid > 0 {
+		h.runStart, h.startedAt = created, created
+	}
 }
 
 // noteStarted records a start that has succeeded, or the creation of a
 // oneshot's process, which runs before its start succeeds.
 func (rt *unitRuntime) noteStarted(now time.Time) {
 	h := &rt.history
-	if h.runStart.IsZero() {
-		h.startedAt = now
+	at := h.runStart
+	if at.IsZero() {
+		at, h.startedAt = now, now
 		rt.endLoop(now) // nothing here can crash
 	}
 	if !h.looping {
-		rt.note("started" + rt.startDetail())
+		rt.note(at, "started"+rt.startDetail())
 	}
 }
 
@@ -100,7 +113,7 @@ func (rt *unitRuntime) startDetail() string {
 	if !rt.history.runStart.IsZero() {
 		detail = fmt.Sprintf(": pid %d", rt.mainPID)
 	}
-	if rt.history.restarts != 0 {
+	if rt.history.recovery {
 		detail += fmt.Sprintf("; restart %d", rt.history.restarts)
 	}
 	return detail
@@ -111,19 +124,40 @@ func (rt *unitRuntime) startDetail() string {
 // start is always a short run, however long it waited for its readiness.
 func (rt *unitRuntime) noteEnd(now time.Time, verb, reason string) {
 	h := &rt.history
-	line, last := verb+": "+reason, "last exit: "+reason
-	if verb == startFailed {
-		last = "last " + line
+	at := now
+	exited := rt.takeExit(reason)
+	if verb != startFailed {
+		switch {
+		case exited:
+			at = h.runEnd
+			if h.runEnd.Sub(h.runStart) >= loopRun {
+				rt.endLoop(now)
+			}
+		case !h.runStart.IsZero() && h.runEnd.IsZero():
+			verb = notEnded // its watcher notes the exit when it comes
+		}
 	}
-	if rt.takeExit(reason) && verb != startFailed && h.runEnd.Sub(h.runStart) >= loopRun {
-		rt.endLoop(now)
+	line := verb + ": " + reason
+	switch verb {
+	case startFailed:
+		h.last = "last " + line
+	case notEnded:
+		h.last = line
+	default:
+		h.last = "last exit: " + reason
 	}
-	h.last = last
 	if h.looping {
-		h.held = line
+		h.held, h.heldAt = line, at
 		return
 	}
-	rt.note(line)
+	rt.note(at, line)
+}
+
+// noteExit records an observed exit that no other line has told.
+func (rt *unitRuntime) noteExit(now time.Time) {
+	if h := &rt.history; !h.runEnd.IsZero() && !h.runTold {
+		rt.noteEnd(now, endVerb(false), h.exitText())
+	}
 }
 
 // takeExit moves an observed exit to the live facts, once.
@@ -148,7 +182,7 @@ func (h *unitHistory) exitText() string {
 func (rt *unitRuntime) noteRestart(now time.Time, delay time.Duration) {
 	h := &rt.history
 	if !h.looping {
-		rt.note("restart in " + delay.String())
+		rt.note(now, "restart in "+delay.String())
 		return
 	}
 	h.held = "" // the summary counts this one
@@ -157,12 +191,10 @@ func (rt *unitRuntime) noteRestart(now time.Time, delay time.Duration) {
 	}
 }
 
-// settleEnd writes what a loop held back when no restart follows.
+// settleEnd ends a loop whose last end has no restart after it.
 func (rt *unitRuntime) settleEnd(now time.Time) {
-	if held := rt.history.held; held != "" {
-		rt.history.held = ""
-		rt.summarize(now)
-		rt.note(held)
+	if rt.history.held != "" {
+		rt.endLoop(now)
 	}
 }
 
@@ -174,45 +206,54 @@ func (m *Manager) settleHistory(owner runtimeIdentity) {
 	}
 }
 
-// endLoop returns to a line per event.
+// endLoop writes what the loop held back and returns to a line per event.
 func (rt *unitRuntime) endLoop(now time.Time) {
-	rt.settleEnd(now)
+	h := &rt.history
 	rt.summarize(now)
-	rt.history.looping, rt.history.quick = false, 0
+	if h.held != "" {
+		rt.note(h.heldAt, h.held)
+	}
+	h.held, h.looping, h.quick = "", false, 0
 }
 
 func (rt *unitRuntime) summarize(now time.Time) {
 	h := &rt.history
 	if h.untold != 0 {
-		rt.note(fmt.Sprintf("restarted %s since %s; %s", counted(h.untold, "time"), h.since.Local().Format(historyTime), h.last))
+		rt.note(now, fmt.Sprintf("restarted %s since %s; %s", counted(h.untold, "time"), h.since.Local().Format(historyTime), h.last))
 	}
 	h.untold, h.since = 0, now
 }
 
-// noteStop records a stop that ended something. It runs before the unit gate
-// is released, so that a start that follows cannot be in between.
+// noteStop records a stop that failed or ended something, but not the
+// successful retry of a cleanup after the end was told. It runs before the unit gate is released, so that a
+// start that follows cannot be in between.
 func (m *Manager) noteStop(effect *stopEffect, err error) {
 	message := strings.ReplaceAll(waitFailMessage(err), "\n", "; ")
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rt := effect.owner.record
-	if !effect.ended || !effect.owner.currentLocked(m) {
+	rt, now := effect.owner.record, m.now()
+	h := &rt.history
+	untold := effect.process != nil && !h.runStart.IsZero() && !h.runTold
+	if !effect.owner.currentLocked(m) || (err == nil && !effect.stopEligible && !untold) {
 		return
 	}
-	rt.endLoop(m.now())
-	line := "stop failed: " + message
-	if err == nil {
-		line = stopRequested
-		if rt.history.runCode != nil && !rt.history.runTold {
-			line += ": " + rt.history.exitText()
-		}
+	rt.endLoop(now)
+	exited := rt.takeExit(joinDetail(stopRequested, message))
+	switch {
+	case err != nil:
+		rt.note(now, "stop failed: "+message)
+	case exited && h.runCode != nil:
+		rt.note(h.runEnd, stopRequested+": "+h.exitText())
+	case exited:
+		rt.note(h.runEnd, stopRequested)
+	default:
+		rt.note(now, stopRequested)
 	}
-	rt.takeExit(joinDetail(stopRequested, message))
-	rt.note(line)
 }
 
-// sawExit keeps when and how the unit's process ended. The first observation
-// counts: the cleanup that follows can take as long as TimeoutStopSec=.
+// sawExit keeps when and how the unit's process ended. The time is that of the
+// first observation: the cleanup that follows can take as long as
+// TimeoutStopSec=. Windows can tell the code later than the end.
 func (m *Manager) sawExit(name string, proc runtime.Process) {
 	if proc == nil || proc.Alive() {
 		return
@@ -221,11 +262,13 @@ func (m *Manager) sawExit(name string, proc runtime.Process) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := m.units[name]
-	if rt == nil || rt.proc != proc || !rt.history.runEnd.IsZero() {
+	if rt == nil || rt.proc != proc || rt.history.runStart.IsZero() {
 		return
 	}
-	rt.history.runEnd = m.now()
-	if known {
+	if rt.history.runEnd.IsZero() {
+		rt.history.runEnd = m.now()
+	}
+	if known && rt.history.runCode == nil {
 		rt.history.runCode = &code
 	}
 }
@@ -239,8 +282,24 @@ func (m *Manager) watchLoopEnd(name string, proc runtime.Process) (cancel func()
 	if rt == nil || rt.proc != proc || !rt.history.looping {
 		return func() {}
 	}
+	endLocked := func() {
+		h := &rt.history
+		if m.closed || rt.proc != proc || rt.state != core.Active || rt.terminated || rt.stopping ||
+			!h.looping || !h.runEnd.IsZero() {
+			return // it is ending already
+		}
+		now := m.now()
+		rt.endLoop(now)
+		rt.note(now, "running since "+h.runStart.Local().Format(historyTime)+rt.startDetail())
+	}
+	// Part of the minute can have passed before the unit was ready.
+	left := loopRun - m.now().Sub(rt.history.runStart)
+	if left <= 0 {
+		endLocked()
+		return func() {}
+	}
 	done := make(chan struct{})
-	timer := m.clock().Timer(loopRun)
+	timer := m.clock().Timer(left)
 	go func() {
 		defer timer.Stop()
 		select {
@@ -250,11 +309,7 @@ func (m *Manager) watchLoopEnd(name string, proc runtime.Process) (cancel func()
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if rt.proc != proc || !rt.history.looping || !rt.history.runEnd.IsZero() || rt.stopping {
-			return
-		}
-		rt.endLoop(m.now())
-		rt.note("running since " + rt.history.runStart.Local().Format(historyTime) + rt.startDetail())
+		endLocked()
 	}()
 	return func() { close(done) }
 }

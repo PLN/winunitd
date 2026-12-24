@@ -1880,6 +1880,19 @@ func TestPrintStatusTellsWhatHappened(t *testing.T) {
 		}
 	}
 
+	// A unit that never got a process has restarts, and a program of ExecStop=
+	// has a code of its own.
+	unit = print(&protocol.StatusResult{Unit: &protocol.UnitStatus{Name: "work.service", ActiveState: "activating", Restarts: 14}}) +
+		print(&protocol.StatusResult{Unit: &protocol.UnitStatus{
+			Name: "work.service", ActiveState: "failed", LastExitAt: stamp.UTC().Format(time.RFC3339Nano),
+			LastExitCode: &code, LastExitReason: "stopped by request; ExecStop: exit status 27",
+		}})
+	for _, want := range []string{"   Restarts: 14\n", "; ExecStop: exit status 27; exit status 42\n"} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("status lacks %q:\n%s", want, unit)
+		}
+	}
+
 	// A manager before 0.6.4 does not send these fields.
 	old := print(&protocol.StatusResult{Machine: &protocol.MachineStatus{State: "running"}}) +
 		print(&protocol.StatusResult{Unit: &protocol.UnitStatus{Name: "work.service", ActiveState: "active", MainPID: 42}})

@@ -295,7 +295,12 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 	}
 	if rt.cleanupPending() {
 		// A stale watcher must not repeat completed cleanup. An uncertain stop
-		// keeps its resource owner even when the main process has exited.
+		// keeps its resource owner even when the main process has exited, but
+		// then nothing else tells of that exit. An active unit is being stopped.
+		if rt.state != core.Active {
+			rt.noteExit(m.now())
+			rt.settleEnd(m.now())
+		}
 		return nil
 	}
 	effect := &processExitEffect{
@@ -341,9 +346,10 @@ func (m *Manager) disarmStopScopeLocked(plan *core.Transaction) {
 
 func (m *Manager) disarmStartLocked(name string) {
 	if rt := m.units[name]; rt != nil {
+		now := m.now()
+		rt.endLoop(now)
 		if rt.sub == core.SubAutoRestart {
-			rt.endLoop(m.now())
-			rt.note(stopRequested)
+			rt.note(now, stopRequested)
 		}
 		rt.stopping = true
 		rt.stopEpoch++
@@ -363,7 +369,6 @@ type stopEffect struct {
 	process      runtime.Process
 	cancel       context.CancelFunc
 	stopEligible bool
-	ended        bool // there was something to stop
 }
 
 func (m *Manager) acceptStopCleanup(name string) (*stopEffect, error) {
@@ -380,7 +385,6 @@ func (m *Manager) acceptStopCleanup(name string) (*stopEffect, error) {
 		owner: runtimeIdentity{name: rt.unit.Name, record: rt, gen: rt.gen},
 		unit:  rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog,
 		stopEligible: rt.state == core.Active,
-		ended:        rt.state == core.Active || rt.proc != nil,
 	}
 	rt.disarmRestart()
 	rt.watchdog = nil
