@@ -627,11 +627,14 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 	current, present := h.lingerRecords[rec.SID]
 	inst := h.bySID[rec.SID]
 	delayed := inst != nil && inst.proc == nil && now.Before(inst.nextStart)
-	starting := h.startingLocked(rec.SID)
-	if !starting {
+	closed, starting := h.closed, h.startingLocked(rec.SID)
+	if !closed && !starting {
 		work.sid, work.linger, work.launching = rec.SID, true, "user manager "+rec.SID
 	}
 	h.mu.Unlock()
+	if closed {
+		return fmt.Errorf("user host is shutting down or closed")
+	}
 	if !present || current != rec {
 		return fmt.Errorf("linger record is no longer current")
 	}
@@ -664,6 +667,9 @@ func (h *UserHost) ensureRunning(work *userNativeWork, tok *runtime.UserToken) e
 		return protocol.ErrBusy()
 	}
 	defer unlock()
+	h.mu.Lock()
+	work.gated = true
+	h.mu.Unlock()
 	inst, err := h.inspectUserLaunch(sid, stillWanted)
 	if err != nil {
 		return err

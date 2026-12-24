@@ -277,6 +277,45 @@ func TestShutdownDoesNotReportFinishedWork(t *testing.T) {
 	}
 }
 
+// A lingering user signs in while the logon for the grant hangs, and so has a
+// manager. With many users a shutdown reaches it only after the grace.
+func TestShutdownStopsAManagerBesideAHangingLogon(t *testing.T) {
+	h, _ := testLingerHost(t)
+	rec := runtime.LingerRecord{SID: testSIDA}
+	h.acceptLingerMutation(rec, true)
+	var logons atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.cfg.LingerToken = func(runtime.LingerRecord) (*runtime.UserToken, error) {
+		if logons.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		return nil, runtime.ErrNoLingerToken
+	}
+	done := make(chan struct{})
+	go func() { _ = h.startLinger(rec); close(done) }()
+	awaitNativeWork(t, entered)
+	h.Logon(1)
+	if !h.Alive(testSIDA) {
+		t.Fatal("no manager for the session")
+	}
+	late, err := h.acceptNativeUserWork() // a start that the shutdown overtakes
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.acceptUserShutdown()
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.stopUserForShutdown(context.Background(), over, testSIDA); err != nil || h.Alive(testSIDA) {
+		t.Errorf("manager running: %v, error %v", h.Alive(testSIDA), err)
+	}
+	close(release)
+	awaitNativeWork(t, done)
+	if err := h.startLingerAccepted(rec, late); err == nil || logons.Load() != 1 {
+		t.Errorf("%d logons, the last one after the shutdown began: %v", logons.Load(), err)
+	}
+}
+
 // A session enumeration that hangs cannot start anything after the seal.
 func TestShutdownGivesUpOnAnEnumerationThatHangs(t *testing.T) {
 	h, _, _ := testUserHost(t, nil, nil)

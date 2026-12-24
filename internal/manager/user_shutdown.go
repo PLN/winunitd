@@ -76,22 +76,28 @@ func (h *UserHost) shutdownPass(ctx context.Context) error {
 // grace for a launch that Windows does not return from. A manager that is
 // already stopping holds the same gate and is waited for.
 func (h *UserHost) stopUserForShutdown(ctx, grace context.Context, sid string) error {
-	unlock, err := h.ops.lockContext(grace, sid)
-	if err != nil {
-		if left := h.launchLeftBehind(sid); left != nil && ctx.Err() == nil {
-			return left
+	unlock, free := h.ops.tryLock(sid) // with many users, grace can be over already
+	if !free {
+		var err error
+		if unlock, err = h.ops.lockContext(grace, sid); err != nil {
+			if left := h.launchLeftBehind(sid); left != nil && ctx.Err() == nil {
+				return left
+			}
+			return h.stopUser(ctx, sid, false)
 		}
-		return h.stopUser(ctx, sid, false)
 	}
 	defer unlock()
 	return h.stopUserLocked(ctx, sid, false)
 }
 
+// launchLeftBehind is the error for a creation that Windows has not returned from
+// and that holds the SID gate. A logon that hangs does not: that user can have a
+// manager from a session.
 func (h *UserHost) launchLeftBehind(sid string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for w := range h.nativeWork {
-		if w.sid == sid && w.launching != "" {
+		if w.sid == sid && w.gated && w.launching != "" {
 			return fmt.Errorf("%s: %w", w.launching, ErrLaunchPending)
 		}
 	}

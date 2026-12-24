@@ -45,8 +45,10 @@ type userNativeWork struct {
 	sid                       string
 	probed, linger, withdrawn bool
 	// launching names the logon or process creation that Windows has not
-	// returned from, empty when there is none. Under h.mu.
+	// returned from, empty when there is none; gated is whether this work holds
+	// the SID gate meanwhile. Under h.mu.
 	launching string
+	gated     bool
 	// token is set under h.mu only after the worker's first close fails.
 	token *runtime.UserToken
 }
