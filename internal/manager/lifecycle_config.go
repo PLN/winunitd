@@ -35,7 +35,7 @@ func (m *Manager) replaceLocked(units []*unit.Unit, g *core.Graph, links map[str
 			rt.unavailable = true
 			rt.enabled = false
 			rt.targets = nil
-			rt.cancelRestart()
+			rt.disarmRestart()
 			next[name] = rt
 			continue
 		}

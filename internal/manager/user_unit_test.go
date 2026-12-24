@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/runtime"
 )
 
@@ -269,13 +268,13 @@ func TestUserUnitAccountFailureInRecoveryIsPublished(t *testing.T) {
 		m.mu.Lock()
 		rt := m.units["work.service"]
 		idle := rt.proc == nil && !rt.cleanupPending()
-		svc := rt.ownedUnit().Service
+		owner := runtimeIdentity{name: "work.service", record: rt, gen: rt.gen}
 		m.mu.Unlock()
 		if idle {
 			dir.mu.Lock()
 			dir.failures = 1
 			dir.mu.Unlock()
-			m.maybeRestart("work.service", core.ExitWatchdog, svc)
+			m.beginRestart(recoveryRequest{owner: owner})
 			break
 		}
 		if time.Now().After(deadline) {

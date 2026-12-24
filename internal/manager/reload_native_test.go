@@ -308,13 +308,13 @@ func TestReloadRetargetRetainsFailedNativeOwnership(t *testing.T) {
 	if _, err := m.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.launchUnit(context.Background(), "worker.service", false); err == nil {
+	if err := m.launchUnit(context.Background(), "worker.service"); err == nil {
 		t.Fatal("retargeted start abandoned uncertain native ownership")
 	}
 	if _, err := m.Stop("worker"); err == nil {
 		t.Fatal("injected stop failure missing")
 	}
-	if err := m.launchUnit(context.Background(), "worker.service", false); err == nil {
+	if err := m.launchUnit(context.Background(), "worker.service"); err == nil {
 		t.Fatal("start bypassed failed cleanup")
 	}
 	status, err := m.Status("worker")

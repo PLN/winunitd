@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,9 +21,8 @@ type failedStopLauncher struct {
 
 type failedStopProcess struct {
 	runtime.Process
-	fail    atomic.Bool
-	lie     bool
-	attempt chan struct{}
+	fail atomic.Bool
+	lie  bool
 }
 
 func (l *failedStopLauncher) Start(ctx context.Context, spec runtime.StartSpec) (runtime.Process, error) {
@@ -36,14 +36,6 @@ func (l *failedStopLauncher) Start(ctx context.Context, spec runtime.StartSpec) 
 }
 
 func (p *failedStopProcess) Stop(timeout time.Duration) error {
-	if p.attempt != nil {
-		defer func() {
-			select {
-			case p.attempt <- struct{}{}:
-			default:
-			}
-		}()
-	}
 	if p.fail.Load() {
 		if p.lie {
 			return nil
@@ -99,29 +91,22 @@ func TestFailedStopRetainsOwnershipAndRejectsStart(t *testing.T) {
 	}
 }
 
-func TestFailedStateReaperRetainsProcessOnStopFailure(t *testing.T) {
+const failingStart = "[Service]\nType=notify\nTimeoutStartSec=50ms\nExecStart=C:\\Tools\\worker.exe\n"
+
+func TestFailedStartRetainsProcessOnStopFailure(t *testing.T) {
 	l := &failedStopLauncher{}
-	m := managerWith(t, l, map[string]string{"worker.service": "[Service]\nType=simple\nExecStart=C:\\Tools\\worker.exe\n"})
-	if _, err := m.Start(context.Background(), "worker"); err != nil {
-		t.Fatal(err)
+	m := managerWith(t, l, map[string]string{"worker.service": failingStart})
+	if _, err := m.Start(context.Background(), "worker"); err == nil {
+		t.Fatal("start succeeded past TimeoutStartSec")
 	}
 	p := l.proc
 	t.Cleanup(func() { p.fail.Store(false); _ = p.Process.Stop(time.Second) })
-	p.attempt = make(chan struct{}, 1)
 	m.mu.Lock()
-	m.units["worker.service"].state = core.Failed
-	m.reapFailedLocked()
-	m.mu.Unlock()
-	select {
-	case <-p.attempt:
-	case <-time.After(time.Second):
-		t.Fatal("cleanup did not attempt termination")
-	}
-	m.mu.Lock()
-	retained := m.procOfLocked("worker.service") == p
+	rt := m.units["worker.service"]
+	retained := rt.proc == p && rt.state == core.Failed && strings.Contains(rt.err, "TimeoutStartSec exceeded") && strings.Contains(rt.err, "start cleanup: ")
 	m.mu.Unlock()
 	if !retained || !p.Alive() {
-		t.Fatal("failed-state cleanup discarded a live process")
+		t.Fatal("failed start discarded a live process or its reasons")
 	}
 	// Even a later main-process exit must not discard uncertain job cleanup.
 	p.Process.(*fakeProc).finish()
@@ -144,24 +129,20 @@ func TestFailedStateReaperRetainsProcessOnStopFailure(t *testing.T) {
 	}
 }
 
-func TestSuccessfulFailedStateCleanupAllowsStart(t *testing.T) {
+func TestCleanedUpFailedStartAllowsStart(t *testing.T) {
 	l := &fakeLauncher{}
-	m := managerWith(t, l, map[string]string{"worker.service": "[Service]\nType=simple\nExecStart=C:\\Tools\\worker.exe\n"})
-	if _, err := m.Start(context.Background(), "worker"); err != nil {
-		t.Fatal(err)
-	}
-	m.mu.Lock()
-	m.units["worker.service"].state = core.Failed
-	m.reapFailedLocked()
-	m.mu.Unlock()
-	waitUntil(t, time.Second, func() bool {
+	m := managerWith(t, l, map[string]string{"worker.service": failingStart})
+	for range 2 {
+		if _, err := m.Start(context.Background(), "worker"); err == nil || !strings.Contains(err.Error(), "TimeoutStartSec exceeded") {
+			t.Fatal("start did not run into its timeout", err)
+		}
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		rt := m.units["worker.service"]
-		return rt.proc == nil && !rt.cleanupPending()
-	})
-	if _, err := m.Start(context.Background(), "worker"); err != nil {
-		t.Fatal("start rejected after confirmed cleanup", err)
+		released := rt.proc == nil && !rt.cleanupPending() && rt.state == core.Failed
+		m.mu.Unlock()
+		if !released {
+			t.Fatal("failed start kept its process after confirmed cleanup")
+		}
 	}
 	if len(l.specs()) != 2 {
 		t.Fatal("replacement did not launch after confirmed cleanup")
@@ -206,7 +187,7 @@ func TestStartCannotDiscardUnreapedProcessAfterCleanupFailure(t *testing.T) {
 	// Hold the operation lock so the explicit start wins against the exit watcher.
 	unlock := m.ops.lock("worker.service")
 	p.Process.(*fakeProc).finish()
-	err := m.launchUnitOp(context.Background(), "worker.service", false)
+	err := m.launchUnitOwnedOp(context.Background(), "worker.service", nil, nil)
 	unlock()
 	if err == nil {
 		t.Fatal("start ignored cleanup failure")

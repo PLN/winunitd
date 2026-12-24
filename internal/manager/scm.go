@@ -35,6 +35,12 @@ func (m *Manager) overlaySCM(st *protocol.UnitStatus, serviceName string) {
 	if st == nil || serviceName == "" || m.scm == nil {
 		return
 	}
+	if st.ActiveState == core.Activating.String() {
+		// A start in progress and a restart wait are this manager's own state;
+		// the last error is why it retries.
+		st.MainPID, st.InvocationID = 0, ""
+		return
+	}
 	got, err := m.scm.Query(serviceName)
 	if err != nil {
 		st.ActiveState = core.Failed.String()
@@ -52,39 +58,24 @@ func (m *Manager) overlaySCM(st *protocol.UnitStatus, serviceName string) {
 	st.InvocationID = ""
 }
 
-func (m *Manager) startSCM(ctx context.Context, name string, u *unit.Unit, autoRestart bool, owner runtimeIdentity) error {
+func (m *Manager) startSCM(ctx context.Context, u *unit.Unit) launchResult {
 	if m.cfg.UserScope {
-		return scmUserScopeError()
-	}
-	if u == nil || u.Service == nil {
-		return fmt.Errorf("unit %q has no [Service] section", name)
+		return reportLaunch(scmUserScopeError())
 	}
 	svc := u.Service
 	if svc.ServiceName == "" {
-		return fmt.Errorf("ServiceName is required for Type=scm")
+		return reportLaunch(fmt.Errorf("ServiceName is required for Type=scm"))
 	}
 	if m.scm == nil {
-		return fmt.Errorf("SCM client is not configured")
+		return reportLaunch(fmt.Errorf("SCM client is not configured"))
 	}
 	timeout := scmStartTimeout(svc)
 	ctx, cancel := m.clockTimeout(ctx, timeout)
 	defer cancel()
-	st, err := m.scm.Start(ctx, svc.ServiceName, timeout)
-	if err != nil {
-		m.maybeRestart(name, core.ExitFailure, svc)
-		return err
+	if _, err := m.scm.Start(ctx, svc.ServiceName, timeout); err != nil {
+		return reportLaunch(err).retryable()
 	}
-	_ = st
-	when, accepted := m.acceptNativeStart(ctx, owner, autoRestart)
-	if !accepted {
-		// Preserve the adapter outcome for a concurrent explicit stop. The
-		// owning operation separately reports its own deadline/cancellation.
-		return nil
-	}
-	if m.engine != nil {
-		m.engine.UnitActive(name, when)
-	}
-	return nil
+	return launchResult{}
 }
 
 func (m *Manager) stopSCM(ctx context.Context, serviceName string, timeout time.Duration) error {

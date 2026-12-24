@@ -224,7 +224,7 @@ func (m *Manager) CloseContext(ctx context.Context) error {
 		if rt.startCancel != nil {
 			rt.startCancel()
 		}
-		rt.cancelRestart()
+		rt.disarmRestart()
 	}
 	m.mu.Unlock()
 	err := m.stops.wait(ctx, m.clock(), stopKey{manager: m}, 0, m.closePass)

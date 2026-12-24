@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"sync"
 	"time"
@@ -352,6 +351,7 @@ func (m *Manager) waitReady(ctx context.Context, name string, proc runtime.Proce
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	parent := ctx
 	ctx, cancel := m.clockTimeout(ctx, timeout)
 	defer cancel()
 
@@ -363,6 +363,9 @@ func (m *Manager) waitReady(ctx context.Context, name string, proc runtime.Proce
 		case <-nrt.ready:
 			return nil
 		case <-ctx.Done():
+			if parent.Err() != nil {
+				return fmt.Errorf("unit stopped before READY=1: %w", parent.Err())
+			}
 			return fmt.Errorf("TimeoutStartSec exceeded waiting for READY=1: %w", ctx.Err())
 		case <-nrt.done:
 			return fmt.Errorf("notify pipe closed before READY=1")
@@ -377,7 +380,7 @@ func (m *Manager) waitReady(ctx context.Context, name string, proc runtime.Proce
 				return fmt.Errorf("unit stopped before READY=1")
 			}
 			if proc != nil && !proc.Alive() {
-				return fmt.Errorf("main process exited before READY=1")
+				return &earlyExitError{awaited: "READY=1"}
 			}
 		}
 	}
@@ -516,22 +519,18 @@ func (m *Manager) endInvocation(owner runtimeIdentity, accept func(runtimeIdenti
 		stopErr = fmt.Errorf("process remains alive after %s cleanup", effect.cause)
 	}
 	notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
-	if helperErr != nil {
-		log.Printf("winunitd: %s: %v", name, helperErr)
-	}
-	if !m.applyWatchdogCleanup(watchdogCleanup{effect: effect, err: stopErr}) {
+	cancelStop() // the budget is for the cleanup, not for the restart wait below
+	faults := faultDetail(launchFault{"ExecStop", helperErr}, launchFault{effect.cause + " cleanup", stopErr}, launchFault{"notification cleanup", notifyErr})
+	if !m.applyWatchdogCleanup(watchdogCleanup{effect: effect, err: stopErr, faults: faults}) {
 		return
 	}
-	if notifyErr != nil {
+	if u == nil || u.Service == nil || !core.ShouldRestart(u.Service.Restart, effect.kind) {
 		return
 	}
+	// Reserved before the gate is released, as after an ordinary exit.
+	work := m.acceptRecovery(recoveryRequest{owner: owner, delay: restartDelay(u.Service)})
 	release()
-
-	var svc *unit.ServiceSpec
-	if u != nil {
-		svc = u.Service
-	}
-	if svc != nil && core.ShouldRestart(svc.Restart, effect.kind) {
-		m.beginRestart(recoveryRequest{owner: owner, delay: restartDelay(svc)})
+	if work != nil {
+		m.runRecovery(work)
 	}
 }

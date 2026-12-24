@@ -140,8 +140,9 @@ func testChangedIntentMakesPendingStartIncompatible(t *testing.T, stop bool) {
 		t.Fatal("new revision incorrectly joined old operation")
 	}
 	release()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	// A stop that overtakes a start fails it, also when the native service came up.
+	if err := <-done; (err != nil) != stop {
+		t.Fatalf("overtaken start: %v", err)
 	}
 	if stopped != nil {
 		if err := <-stopped; err != nil {

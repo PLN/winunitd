@@ -110,19 +110,6 @@ func (m *Manager) finishOperationTask(name string, task *operationTask, result *
 	task.cancel(context.Canceled)
 }
 
-// Complete under the same lock as cancellation. A timer cannot disarm a member
-// between a successful completion decision and publication of that decision.
-func (m *Manager) publishOperationStart(ctx context.Context, event startCompletion) bool {
-	observed := observeStartCompletion(event)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ctx.Err() != nil {
-		return false
-	}
-	m.applyStartCompletionLocked(observed)
-	return true
-}
-
 func (m *Manager) executeOperationStart(ctx context.Context, member string, planned *plannedStart) error {
 	unlock, err := m.ops.lockContext(ctx, member)
 	if err != nil {
@@ -137,29 +124,26 @@ func (m *Manager) executeOperationStart(ctx context.Context, member string, plan
 		}
 	}
 	defer release()
-	err = m.launchUnitConfigOp(ctx, member, false, planned)
-	if m.publishOperationStart(ctx, startCompletion{name: member, plan: planned, err: err}) {
-		return err
-	}
-	err = errors.Join(err, context.Cause(ctx))
+	err = m.launchUnitOwnedOp(ctx, member, planned, nil)
 	m.mu.Lock()
+	// Only a canceled operation leaves an admitted member without an outcome.
 	rt := m.units[member]
-	ownsLaunch := planned.launched && planned.launchGen != 0 && rt == planned.record && rt.gen == planned.launchGen
+	ownsLaunch := planned.launched && !planned.completed && planned.launchGen != 0 && rt == planned.record && rt.gen == planned.launchGen
 	m.mu.Unlock()
 	if ownsLaunch {
 		// The expired operation retains the gate while adopting/cleaning late
 		// work. A fresh cleanup allowance bounds the wait, not native ownership.
+		err = errors.Join(err, context.Cause(ctx))
 		cleanup, cancel := m.clockTimeout(context.Background(), stopTimeout(planned.unit))
 		_, cleanupErr := m.stopUnitAfterLock(cleanup, member, release)
 		cancel()
 		err = errors.Join(err, cleanupErr)
 	}
-	m.applyStartCompletion(startCompletion{name: member, plan: planned, err: err})
 	return err
 }
 
-// operationStarter publishes both adapter completions and never-launched graph
-// failures as individual events. Execute's aggregate Run remains diagnostic only.
+// operationStarter runs each member and publishes never-launched graph failures
+// as individual events. Execute's aggregate Run remains diagnostic only.
 type operationStarter struct {
 	manager     *Manager
 	definitions map[string]*plannedStart

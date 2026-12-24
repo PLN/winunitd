@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/PLN/winunitd/internal/core"
@@ -12,9 +13,10 @@ import (
 )
 
 type launchObservation struct {
-	record  *unitRuntime
-	process runtime.Process
-	alive   bool
+	record         *unitRuntime
+	process        runtime.Process
+	alive          bool
+	sessionMissing bool // RequiresInteractiveSession= is not met
 }
 
 type launchEffect struct {
@@ -23,37 +25,124 @@ type launchEffect struct {
 	revision     string
 	previous     runtime.Process
 	previousUnit *unit.Unit
+	planned      *plannedStart   // nil for a restart by Restart=
+	operation    context.Context // the accepted operation, or the restart worker
+	ctx          context.Context // ends with operation, and by stop, shutdown and close through startCancel
 }
 
-func (m *Manager) acceptLaunch(ctx context.Context, name string, autoRestart bool, planned *plannedStart, recovery *runtimeIdentity, observation launchObservation) (*launchEffect, error) {
+func (e *launchEffect) native() bool {
+	return scmServiceName(e.unit) != "" || scheduledTaskName(e.unit) != "" ||
+		e.unit.Service.Type == unit.TypeSCM || e.unit.Service.Type == unit.TypeScheduledTask
+}
+
+// launchResult is what an adapter saw of one attempt. The zero value is a
+// success without a process.
+type launchResult struct {
+	process   runtime.Process // adopted by this attempt
+	ended     bool            // process is confirmed gone and can be released
+	completed bool            // a oneshot has done its work
+	err       error           // why the start failed
+	detail    string          // err as status shows it
+	retry     bool            // Restart= may repeat the attempt
+	kind      core.ExitKind   // what Restart= decides on
+}
+
+func (r launchResult) retryable() launchResult {
+	r.retry, r.kind = true, core.ExitFailure
+	return r
+}
+
+// launchFault is something that went wrong next to the main cause.
+type launchFault struct {
+	label string
+	err   error
+}
+
+func faultDetail(faults ...launchFault) string {
+	var parts []string
+	for _, f := range faults {
+		if f.err == nil {
+			continue
+		}
+		text := f.err.Error()
+		if f.label != "" && !strings.HasPrefix(text, f.label) {
+			text = f.label + ": " + text
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// joinDetail keeps the main cause first, so that a later cleanup problem never
+// replaces the reason of a failure. core.StatusReason reads the first part.
+func joinDetail(cause, faults string) string {
+	if cause == "" || faults == "" {
+		return cause + faults
+	}
+	return cause + "; " + faults
+}
+
+// reportLaunch renders the errors of an attempt outside the lifecycle mutex.
+// Without a cause and faults the attempt succeeded.
+func reportLaunch(cause error, faults ...launchFault) launchResult {
+	errs := []error{cause}
+	for _, f := range faults {
+		errs = append(errs, f.err)
+	}
+	return launchResult{err: errors.Join(errs...), detail: joinDetail(waitFailMessage(cause), faultDetail(faults...))}
+}
+
+// launchDefinition selects what the next invocation runs: the accepted plan's
+// definition, or for a restart the one the unit last ran.
+func (rt *unitRuntime) launchDefinition(planned *plannedStart, recovery bool) *unit.Unit {
+	if planned != nil {
+		return planned.unit
+	}
+	if recovery {
+		return rt.ownedUnit()
+	}
+	return rt.unit
+}
+
+// acceptLaunch admits one start or settles its refusal. A nil effect without an
+// error means that there is nothing to do.
+func (m *Manager) acceptLaunch(ctx context.Context, name string, planned *plannedStart, recovery *runtimeIdentity, observation launchObservation) (*launchEffect, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if recovery != nil && (ctx.Err() != nil || !recovery.currentLocked(m)) {
-		return nil, nil
+		return nil, nil // whatever cancelled or replaced the wait owns the unit
 	}
+	effect, err := m.admitLaunchLocked(ctx, name, planned, recovery != nil, observation)
+	switch {
+	case effect != nil:
+	case recovery != nil:
+		m.settleRecoveryLocked(recovery.record, err)
+	case planned != nil && err == nil:
+		planned.completed = true
+	case planned != nil:
+		m.rejectStartLocked(name, planned, err.Error(), err == core.ErrSkipped)
+	}
+	return effect, err
+}
+
+func (m *Manager) admitLaunchLocked(ctx context.Context, name string, planned *plannedStart, recovery bool, observation launchObservation) (*launchEffect, error) {
 	if m.closed {
-		if autoRestart {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("manager is shutting down or closed")
 	}
 	// Start admission already refuses a held manager; no launch path may
 	// bypass it, including recovery of work accepted before the hold.
 	if m.cfg.AdmissionHold != "" {
-		if autoRestart {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("admission is held: %s", m.cfg.AdmissionHold)
 	}
 	rt := m.units[name]
 	if rt == nil {
-		if autoRestart {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("unit %q is not loaded", name)
 	}
-	if autoRestart && rt.stopping {
+	if recovery && rt.stopping {
 		return nil, nil
+	}
+	if planned != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("start canceled: %w", ctx.Err())
 	}
 	if planned != nil && (planned.record != rt || planned.stopEpoch != rt.stopEpoch || (planned.origin != nil && !planned.origin.validLocked(m))) {
 		return nil, fmt.Errorf("unit %q start superseded by stop", name)
@@ -85,64 +174,61 @@ func (m *Manager) acceptLaunch(ctx context.Context, name string, autoRestart boo
 	}
 	// A retained successful oneshot is already started even without a process.
 	// Reload changes the next invocation, not the completed one's policy.
-	if owned := rt.ownedUnit(); rt.state == core.Active && owned != nil && owned.Service != nil && owned.Service.Type == unit.TypeOneshot && owned.Service.RemainAfterExit {
+	owned := rt.ownedUnit()
+	if rt.state == core.Active && owned != nil && owned.Service != nil && owned.Service.Type == unit.TypeOneshot && owned.Service.RemainAfterExit {
 		return nil, nil
 	}
 	if rt.unavailable {
 		return nil, fmt.Errorf("unit %q has no valid configuration; reload a valid unit before starting", name)
 	}
-	// Native start failures can still leave an external resource running. Do
-	// not abandon its identity when an explicit start adopts a reloaded unit.
-	owned := rt.ownedUnit()
-	definition := rt.unit
-	revision := rt.configRevision
+	definition, revision := rt.launchDefinition(planned, recovery), rt.configRevision
 	if planned != nil {
-		definition = planned.unit
 		revision = planned.revision
+	} else if recovery && rt.invocationUnit != nil {
+		revision = rt.invocationRevision
 	}
-	boundDefinition := definition
-	if autoRestart {
-		boundDefinition = owned
+	if definition == nil {
+		return nil, fmt.Errorf("unit %q is not loaded", name)
 	}
-	if !m.boundPeersActiveLocked(boundDefinition) {
+	if observation.sessionMissing || !m.boundPeersActiveLocked(definition) {
 		return nil, core.ErrSkipped
 	}
-	if !autoRestart && rt.invocationUnit != nil &&
+	// Native start failures can still leave an external resource running. Do
+	// not abandon its identity when an explicit start adopts a reloaded unit.
+	if !recovery && rt.invocationUnit != nil &&
 		(scmServiceName(owned) != "" || scheduledTaskName(owned) != "") &&
 		(scmServiceName(owned) != scmServiceName(definition) || scheduledTaskName(owned) != scheduledTaskName(definition)) {
 		return nil, fmt.Errorf("unit %q still owns a previous native target; stop it before starting the new definition", name)
 	}
-	if planned != nil {
-		planned.launched = true
-	}
 	triggered := planned != nil && planned.origin != nil && planned.origin.countsStartLimit()
-	if triggered {
+	if triggered || recovery {
 		interval, burst := startLimitOf(definition)
 		if core.StartLimitHit(rt.startTimes, m.now(), interval, burst) {
-			rt.cancelRestart()
 			m.failStartLimitLocked(rt)
+			if planned != nil {
+				planned.completed = true
+			}
 			return nil, errors.New(core.ReasonStartLimit)
 		}
 	}
-	if !autoRestart {
+	if recovery {
+		// The wait is over, but its context carries this attempt: detach the
+		// cancel function, which the worker calls when it returns.
+		rt.restartCancel, rt.restartDelay = nil, 0
+	} else {
 		rt.stopping = false
 		rt.cancelRestart()
 		if !triggered {
 			rt.restartAttempt = 0
 			rt.startTimes = nil
 		}
-	} else if m.startLimitHitLocked(rt) {
-		m.failStartLimitLocked(rt)
-		return nil, nil
 	}
 	// Every real invocation, including automatic recovery, has a fresh
 	// generation. Callbacks from the previous process must become stale.
 	rt.operations++
 	rt.gen++
-	rt.restartDelay = 0
-	startGen := rt.gen
 	if planned != nil {
-		planned.launchGen = startGen
+		planned.launched, planned.launchGen = true, rt.gen
 	}
 	// A start can win the operation lock before the exit watcher. Retain the
 	// old invocation until cleanup succeeds; a dead main PID is not sufficient.
@@ -150,20 +236,46 @@ func (m *Manager) acceptLaunch(ctx context.Context, name string, autoRestart boo
 	if evicted != nil {
 		rt.setCleanup(cleanupWorkload, true)
 	}
-	u := definition
-	if autoRestart {
-		u = owned
-		if rt.invocationUnit != nil {
-			revision = rt.invocationRevision
-		}
+	// Starting an active target, trigger or proxy again only renews it. It stays
+	// active, so that the restart of a unit bound to it does not miss its peer.
+	if rt.state != core.Active || evicted != nil {
+		rt.step(core.EventStartRequested)
 	}
-	return &launchEffect{owner: runtimeIdentity{name: name, record: rt, gen: startGen}, unit: u, revision: revision, previous: evicted, previousUnit: owned}, nil
+	launchCtx, cancel := context.WithCancel(ctx)
+	rt.startCancel = cancel
+	return &launchEffect{
+		owner: runtimeIdentity{name: name, record: rt, gen: rt.gen}, unit: definition, revision: revision,
+		previous: evicted, previousUnit: owned, planned: planned, operation: ctx, ctx: launchCtx,
+	}, nil
+}
+
+// settleRecoveryLocked ends a due restart that was refused before it could run.
+// Its worker is about to return, so the unit must not stay waiting for it.
+func (m *Manager) settleRecoveryLocked(rt *unitRuntime, refusal error) {
+	if rt.state != core.Activating || rt.sub != core.SubAutoRestart {
+		return
+	}
+	rt.disarmRestart()
+	if refusal == nil {
+		return
+	}
+	if refusal != core.ErrSkipped {
+		rt.step(core.EventMainExited)
+	}
+	rt.err = refusal.Error()
 }
 
 func (m *Manager) releaseLaunch(effect *launchEffect) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	effect.owner.record.operations--
+	rt := effect.owner.record
+	rt.operations--
+	// The unit gate excludes another launch, so this is still ours. Close may
+	// have taken it already.
+	if rt.startCancel != nil {
+		rt.startCancel()
+		rt.startCancel = nil
+	}
 }
 
 func (m *Manager) applyPreviousCleanup(effect *launchEffect, err error) bool {
@@ -191,16 +303,14 @@ func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) {
 	}
 	rt := effect.owner.record
 	rt.health, rt.probeFailures = "unknown", 0
-	if effect.unit.Service.Type == unit.TypeOneshot {
-		rt.step(core.EventStartRequested)
-	}
 	if native {
 		rt.invocationUnit = effect.unit
 		rt.invocationRevision = effect.revision
 		rt.nativeProbeError = ""
 		rt.nativeNextProbe = time.Time{}
 	}
-	m.recordStartLocked(rt)
+	interval, burst := startLimitOf(effect.unit)
+	rt.startTimes = core.RecordStart(rt.startTimes, m.now(), interval, burst)
 }
 
 func (m *Manager) recordInvocation(effect *launchEffect, invocation, userSID string) {
@@ -225,22 +335,6 @@ func (m *Manager) recordInvocationUser(effect *launchEffect, userSID string) {
 	}
 }
 
-// failAccountStart publishes a recovery start that could not log on as failed,
-// with its error, before Restart= decides whether to try again. Recovery
-// discards a launch error, so this is its only record there; an explicit start
-// is still inactive or failed here and its operation publishes the outcome.
-func (m *Manager) failAccountStart(effect *launchEffect, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || !effect.owner.currentLocked(m) {
-		return
-	}
-	rt := effect.owner.record
-	if !rt.stopping && rt.state == core.Activating && rt.step(core.EventStartFailed) {
-		rt.err = err.Error()
-	}
-}
-
 func (m *Manager) adoptLaunchNotify(effect *launchEffect, notify *notifyRuntime) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -251,8 +345,7 @@ func (m *Manager) adoptLaunchNotify(effect *launchEffect, notify *notifyRuntime)
 	return true
 }
 
-func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process, pid int, err error) {
-	message := waitFailMessage(err)
+func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process, pid int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// The retained record and unit gate exclude removal/replacement. Adopt
@@ -261,218 +354,163 @@ func (m *Manager) retainLaunchFailure(effect *launchEffect, proc runtime.Process
 	rt.proc = proc
 	rt.mainPID = pid
 	rt.setCleanup(cleanupWorkload, true)
-	rt.err = message
 }
 
-type processAdoption struct {
-	effect      *launchEffect
-	process     runtime.Process
-	pid         int
-	autoRestart bool
-	alive       bool
-}
-
-func (m *Manager) adoptProcess(event processAdoption) bool {
+// adoptProcess records ownership only. The unit stays activating until
+// finishLaunchLocked. false means that the start was overtaken meanwhile.
+func (m *Manager) adoptProcess(effect *launchEffect, proc runtime.Process, pid int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rt := event.effect.owner.record
+	rt := effect.owner.record
 	// Retention and the unit gate protect the record. Late creations must be
 	// adopted before cleanup so failure remains reachable through Stop.
-	rt.proc = event.process
-	rt.mainPID = event.pid
-	if m.closed || rt.stopping || !event.effect.owner.currentLocked(m) {
-		rt.setCleanup(cleanupWorkload, true)
-		return false
-	}
+	rt.proc = proc
+	rt.mainPID = pid
 	rt.terminated = false
-	if event.effect.unit.Service.WaitsForReadiness() {
-		rt.step(core.EventStartRequested)
-	} else if event.autoRestart && event.alive && event.effect.unit.Service.Type != unit.TypeOneshot {
-		if rt.step(core.EventStartSucceeded) {
-			rt.err = ""
-		}
-	}
-	return true
+	return !m.closed && !rt.stopping && effect.owner.currentLocked(m)
 }
 
-func (m *Manager) applyLateLaunchCleanup(effect *launchEffect, proc runtime.Process, err error) {
-	message := waitFailMessage(err)
+// acceptLaunchCleanup marks the process of a failed start as ending.
+func (m *Manager) acceptLaunchCleanup(effect *launchEffect, proc runtime.Process) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !effect.owner.currentLocked(m) || effect.owner.record.proc != proc {
-		return
-	}
-	rt := effect.owner.record
-	if err == nil {
-		rt.proc = nil
-		rt.setCleanup(cleanupWorkload, false)
-	} else {
-		rt.step(core.EventStartFailed)
-		rt.err = "late launch cleanup: " + message
-	}
-}
-
-func (m *Manager) registerStartWait(effect *launchEffect, cancel context.CancelFunc) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || !effect.owner.currentLocked(m) || effect.owner.record.stopping {
-		return false
-	}
-	effect.owner.record.startCancel = cancel
-	return true
-}
-
-func (m *Manager) clearStartWait(effect *launchEffect) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if effect.owner.currentLocked(m) {
-		effect.owner.record.startCancel = nil
-	}
-}
-
-func (m *Manager) applyOneshotCleanup(effect *launchEffect, proc runtime.Process, cleanupErr, waitErr error) {
-	err := errors.Join(waitErr, cleanupErr)
-	message := waitFailMessage(err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !effect.owner.currentLocked(m) || effect.owner.record.proc != proc {
-		return
-	}
-	rt := effect.owner.record
-	if waitErr != nil {
-		rt.terminated = true
-	}
-	rt.setCleanup(cleanupWorkload, cleanupErr != nil)
-	if err != nil && !rt.stopping {
-		rt.step(core.EventStartFailed)
-		rt.err = message
-	}
-}
-
-// Successful completion owns cleanup and final state before releasing the unit
-// gate. A later invocation cannot race the old process's exit watcher.
-// signedOut reports a start that failed because its session signed out after
-// the process exited, on which Restart= decides as on a failed exit.
-func (m *Manager) completeOneshot(ctx context.Context, effect *launchEffect, proc runtime.Process, cleanupErr, completionErr error) (_ time.Time, signedOut bool, _ error) {
-	cleanupMessage, completionMessage := waitFailMessage(cleanupErr), waitFailMessage(completionErr)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rt := effect.owner.record
-	if !effect.owner.currentLocked(m) || rt.proc != proc {
-		return time.Time{}, false, fmt.Errorf("oneshot completion superseded")
-	}
-	if !rt.stopping && (!effect.unit.Service.RemainAfterExit || cleanupErr != nil || completionErr != nil || rt.sessionEnded) {
-		m.queueBoundStopsLocked(effect.owner.name)
-	}
-	if cleanupErr != nil {
+	if rt := effect.owner.record; effect.owner.currentLocked(m) && rt.proc == proc {
 		rt.setCleanup(cleanupWorkload, true)
-		rt.step(core.EventStartFailed)
-		rt.err = "oneshot cleanup: " + cleanupMessage
-		return time.Time{}, false, cleanupErr
 	}
-	rt.proc = nil
-	rt.setCleanup(cleanupWorkload, false)
-	if rt.cleanupPending() {
-		rt.step(core.EventStartFailed)
-		if completionErr != nil {
-			rt.err = completionMessage
+}
+
+type launchDecision struct {
+	err      error
+	abandon  bool // end the process first, then decide again with that result
+	when     time.Time
+	recovery *acceptedRecovery
+}
+
+// finishLaunchLocked is the one decision about the outcome of a start, for
+// every kind of unit and for first starts and restarts alike.
+func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) launchDecision {
+	rt, name, planned := effect.owner.record, effect.owner.name, effect.planned
+	if !effect.owner.currentLocked(m) || (result.process != nil && rt.proc != result.process) {
+		return launchDecision{err: errors.Join(errors.New("start superseded"), result.err)}
+	}
+	// An ended operation publishes nothing: its caller owns the cleanup. The
+	// same lock serializes cancellation, which leaves completed members alone.
+	canceled := planned != nil && effect.operation.Err() != nil
+	overtaken := m.closed || rt.stopping || effect.ctx.Err() != nil
+	if result.err == nil && result.process != nil && !result.ended && !canceled {
+		switch {
+		case overtaken && effect.unit.Service.WaitsForReadiness():
+			return launchDecision{abandon: true, err: errors.New("start superseded after readiness")}
+		case overtaken:
+			return launchDecision{abandon: true, err: errors.New("start superseded before activation")}
+		case rt.sessionEnded:
+			return launchDecision{abandon: true, err: errors.New(sessionEndReason(rt.invocationSession))}
 		}
-		return time.Time{}, false, fmt.Errorf("oneshot cleanup remains pending: %s", rt.err)
 	}
-	if ctx.Err() != nil || m.closed || rt.stopping {
-		return time.Time{}, false, fmt.Errorf("oneshot completion canceled: %w", context.Canceled)
-	}
-	if rt.sessionEnded {
-		rt.step(core.EventStartFailed)
-		rt.err = sessionEndReason(rt.invocationSession)
-		return time.Time{}, true, errors.Join(errors.New(rt.err), completionErr)
-	}
-	if completionErr != nil {
-		rt.step(core.EventStartFailed)
-		rt.err = completionMessage
-		return time.Time{}, false, completionErr
-	}
-	state := core.Inactive
-	if effect.unit.Service.RemainAfterExit {
-		state = core.Active
-	}
-	rt.publishStartOutcome(state)
-	rt.err = ""
-	return m.now(), false, nil
-}
-
-func (m *Manager) acceptReadinessFailure(effect *launchEffect, proc runtime.Process, err error) bool {
-	message := waitFailMessage(err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !effect.owner.currentLocked(m) || effect.owner.record.proc != proc {
-		return true
-	}
-	rt := effect.owner.record
-	rt.terminated = true
-	rt.setCleanup(cleanupWorkload, true)
-	if !rt.stopping && rt.step(core.EventStartFailed) {
-		rt.err = message
-		m.queueBoundStopsLocked(effect.owner.name)
-	}
-	return rt.stopping
-}
-
-func (m *Manager) applyReadinessCleanup(effect *launchEffect, proc runtime.Process, err error) {
-	message := waitFailMessage(err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !effect.owner.currentLocked(m) || !effect.owner.record.sameOp(effect.owner.gen, proc) {
-		return
-	}
-	rt := effect.owner.record
-	if err == nil {
+	if result.process != nil && result.ended {
 		rt.proc = nil
-		rt.setCleanup(cleanupWorkload, false)
 		rt.terminated = false
-	} else {
-		rt.err = "readiness cleanup: " + message
+		rt.setCleanup(cleanupWorkload, false)
+	} else if result.process != nil && result.err != nil {
+		rt.setCleanup(cleanupWorkload, true)
 	}
-}
-
-func (m *Manager) acceptProcessActivation(ctx context.Context, effect *launchEffect, proc runtime.Process) (time.Time, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ctx.Err() != nil || m.closed || !effect.owner.currentLocked(m) || effect.owner.record.stopping || effect.owner.record.proc != proc {
-		return time.Time{}, false
+	if canceled {
+		return launchDecision{err: errors.Join(errors.New("start canceled"), result.err)}
 	}
-	rt := effect.owner.record
-	if rt.sessionEnded {
-		// The session whose logon the process uses signed out during the start.
-		return time.Time{}, false
+	if result.completed && rt.sessionEnded && !overtaken {
+		reason := sessionEndReason(rt.invocationSession)
+		result.err, result.detail = errors.Join(errors.New(reason), result.err), joinDetail(reason, result.detail)
+		result = result.retryable()
 	}
-	if effect.unit.Service.WaitsForReadiness() {
-		if !rt.step(core.EventStartSucceeded) {
-			return time.Time{}, false
+	if result.err == nil {
+		if refusal := m.activationRefusalLocked(effect, overtaken); refusal != "" {
+			result.err, result.detail = errors.New(refusal), refusal
 		}
-		rt.err = ""
+	}
+	if planned != nil {
+		planned.completed = true
+	}
+	svc := effect.unit.Service
+	if result.err != nil {
+		// Bound units first, while this one still counts as starting: a unit
+		// that is bound to them in turn stops with them instead of retrying.
+		if !rt.stopping {
+			m.queueBoundStopsLocked(name)
+		}
+		if rt.state != core.Failed {
+			rt.step(core.EventStartFailed)
+		}
+		rt.err = result.detail
+		decision := launchDecision{err: result.err}
+		if result.retry && !overtaken && core.ShouldRestart(svc.Restart, result.kind) {
+			decision.recovery = m.acceptRecoveryLocked(recoveryRequest{owner: effect.owner, delay: restartDelay(svc)})
+		}
+		return decision
+	}
+	decision := launchDecision{when: m.now()}
+	if result.completed && !svc.RemainAfterExit {
+		m.queueBoundStopsLocked(name)
+		rt.publishStartOutcome(core.Inactive)
+	} else if rt.state != core.Active {
+		rt.step(core.EventStartSucceeded)
+	}
+	rt.err = ""
+	if svc == nil {
+		return decision
+	}
+	if svc.WaitsForReadiness() {
 		rt.health = "ready"
 	}
-	return m.now(), true
+	if effect.native() {
+		m.startNativeProbesLocked()
+	}
+	if result.completed && core.ShouldRestart(svc.Restart, core.ExitSuccess) {
+		decision.recovery = m.acceptRecoveryLocked(recoveryRequest{owner: effect.owner, delay: restartDelay(svc)})
+	}
+	return decision
 }
 
-func (m *Manager) recordStartLocked(rt *unitRuntime) {
-	if rt == nil {
-		return
+// activationRefusalLocked returns why an attempt that reported success must
+// not be published as one, or nothing.
+func (m *Manager) activationRefusalLocked(effect *launchEffect, overtaken bool) string {
+	rt := effect.owner.record
+	armed := true
+	switch effect.unit.Kind {
+	case unit.KindTimer:
+		armed = rt.timer != nil
+	case unit.KindRegistry, unit.KindEventLog, unit.KindPath:
+		armed = rt.hub != nil
 	}
-	interval, burst := startLimitOf(rt.ownedUnit())
-	rt.startTimes = core.RecordStart(rt.startTimes, m.now(), interval, burst)
+	switch {
+	case overtaken:
+		return "start superseded before activation"
+	case rt.state == core.Failed && rt.err != "":
+		return rt.err // the watch failed right after it was armed
+	case rt.cleanupPending():
+		return "cleanup remains pending: " + strings.Join(rt.pendingCleanupNames(), ", ")
+	case !armed:
+		return "trigger was disarmed during its start"
+	}
+	return ""
 }
 
 func (m *Manager) failStartLimitLocked(rt *unitRuntime) {
 	if rt == nil {
 		return
 	}
+	rt.cancelRestart()
 	switch rt.state {
 	case core.Active, core.Activating, core.Inactive:
 		_ = rt.step(core.EventMainExited)
 	}
-	rt.err = core.ReasonStartLimit
+	if core.StatusReason(rt.err) != core.ReasonStartLimit {
+		// Keep why the last attempt failed next to why there is no next one.
+		if rt.err != "" {
+			rt.err = core.ReasonStartLimit + ": " + rt.err
+		} else {
+			rt.err = core.ReasonStartLimit
+		}
+	}
 	if !rt.stopping && rt.unit != nil {
 		m.queueBoundStopsLocked(rt.unit.Name)
 	}

@@ -35,6 +35,12 @@ func (m *Manager) overlayTask(st *protocol.UnitStatus, taskName string) {
 	if st == nil || taskName == "" || m.tasks == nil {
 		return
 	}
+	if st.ActiveState == core.Activating.String() {
+		// A start in progress and a restart wait are this manager's own state;
+		// the last error is why it retries.
+		st.MainPID, st.InvocationID = 0, ""
+		return
+	}
 	got, err := m.tasks.Query(taskName)
 	if err != nil {
 		st.ActiveState = core.Failed.String()
@@ -52,39 +58,24 @@ func (m *Manager) overlayTask(st *protocol.UnitStatus, taskName string) {
 	st.InvocationID = ""
 }
 
-func (m *Manager) startTask(ctx context.Context, name string, u *unit.Unit, autoRestart bool, owner runtimeIdentity) error {
+func (m *Manager) startTask(ctx context.Context, u *unit.Unit) launchResult {
 	if m.cfg.UserScope {
-		return scheduledTaskUserScopeError()
-	}
-	if u == nil || u.Service == nil {
-		return fmt.Errorf("unit %q has no [Service] section", name)
+		return reportLaunch(scheduledTaskUserScopeError())
 	}
 	svc := u.Service
 	if svc.TaskName == "" {
-		return fmt.Errorf("TaskName is required for Type=scheduled-task")
+		return reportLaunch(fmt.Errorf("TaskName is required for Type=scheduled-task"))
 	}
 	if m.tasks == nil {
-		return fmt.Errorf("Task Scheduler client is not configured")
+		return reportLaunch(fmt.Errorf("Task Scheduler client is not configured"))
 	}
 	timeout := taskStartTimeout(svc)
 	ctx, cancel := m.clockTimeout(ctx, timeout)
 	defer cancel()
-	st, err := m.tasks.Start(ctx, svc.TaskName, timeout)
-	if err != nil {
-		m.maybeRestart(name, core.ExitFailure, svc)
-		return err
+	if _, err := m.tasks.Start(ctx, svc.TaskName, timeout); err != nil {
+		return reportLaunch(err).retryable()
 	}
-	_ = st
-	when, accepted := m.acceptNativeStart(ctx, owner, autoRestart)
-	if !accepted {
-		// Preserve the adapter outcome for a concurrent explicit stop. The
-		// owning operation separately reports its own deadline/cancellation.
-		return nil
-	}
-	if m.engine != nil {
-		m.engine.UnitActive(name, when)
-	}
-	return nil
+	return launchResult{}
 }
 
 func (m *Manager) stopTask(ctx context.Context, taskName string, timeout time.Duration) error {

@@ -159,6 +159,10 @@ func allowedStep(from State, fromSub Substate, ev Event) (State, Substate, bool)
 		switch from {
 		case Inactive, Failed, Activating, Active:
 			return Activating, SubStart, true
+		case Deactivating:
+			// A stop has released the workload and only drains its journal;
+			// the manager admits a new start from there on.
+			return Activating, SubStart, fromSub == SubStop
 		}
 	case EventStartSucceeded:
 		if from == Activating {
@@ -188,8 +192,7 @@ func allowedStep(from State, fromSub Substate, ev Event) (State, Substate, bool)
 	case EventAutoRestart:
 		switch from {
 		case Inactive, Active, Failed:
-			// Inactive: start failed before the manager stamped Failed
-			// (Type=simple / Type=scm / Type=scheduled-task); maybeRestart runs in startOne.
+			// Inactive: a completed oneshot with Restart=always.
 			return Activating, SubAutoRestart, true
 		}
 	case EventRestartCancelled:

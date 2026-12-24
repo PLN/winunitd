@@ -138,7 +138,7 @@ func TestNotificationFailureDuringExitAndWatchdogRetainsOwnership(t *testing.T) 
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				rt := m.units[name]
-				return rt.proc == nil && rt.cleanup == cleanupNotify && strings.HasPrefix(rt.err, "notification cleanup:")
+				return rt.proc == nil && rt.cleanup == cleanupNotify && strings.Contains(rt.err, "; notification cleanup:")
 			})
 			m.mu.Lock()
 			rt := m.units[name]

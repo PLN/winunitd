@@ -21,16 +21,6 @@ const (
 	defaultRestartDelay = 100 * time.Millisecond
 )
 
-func (m *Manager) launchUnit(ctx context.Context, name string, autoRestart bool) error {
-	unlock := m.ops.lock(name)
-	defer unlock()
-	return m.launchUnitOp(ctx, name, autoRestart)
-}
-
-func (m *Manager) launchUnitOp(ctx context.Context, name string, autoRestart bool) error {
-	return m.launchUnitConfigOp(ctx, name, autoRestart, nil)
-}
-
 type plannedStart struct {
 	origin         activationOrigin
 	unit           *unit.Unit
@@ -38,96 +28,97 @@ type plannedStart struct {
 	record         *unitRuntime
 	stopEpoch      uint64
 	launched       bool   // adapter work was admitted before source invalidation
-	completed      bool   // completion already published while holding the unit gate
+	completed      bool   // outcome published; a later cancellation leaves the member alone
 	gen            uint64 // generation at plan acceptance, for members never launched
 	launchGen      uint64 // exact generation captured when this worker acquires an invocation
 	joiningOneshot bool   // this plan observed an invocation already waiting for exit
 }
 
-// A transaction passes its captured definition; recovery uses ownedUnit.
-func (m *Manager) launchUnitConfigOp(ctx context.Context, name string, autoRestart bool, planned *plannedStart) error {
-	return m.launchUnitOwnedOp(ctx, name, autoRestart, planned, nil)
-}
-
 // The caller holds the unit gate while observing its current process. Native
-// liveness work must not hold the lifecycle mutex and delay unrelated commands.
-func (m *Manager) observeLaunch(name string) launchObservation {
+// liveness and session work must not hold the lifecycle mutex and delay
+// unrelated commands.
+func (m *Manager) observeLaunch(name string, planned *plannedStart, recovery bool) launchObservation {
 	m.mu.Lock()
 	observation := launchObservation{record: m.units[name]}
+	var definition *unit.Unit
 	if observation.record != nil {
 		observation.process = observation.record.proc
+		definition = observation.record.launchDefinition(planned, recovery)
 	}
 	inspect := !m.closed && observation.record != nil && !observation.record.cleanupPending()
 	m.mu.Unlock()
 	if inspect && observation.process != nil {
 		observation.alive = observation.process.Alive()
 	}
+	if inspect && definition != nil && definition.RequiresInteractiveSession {
+		observation.sessionMissing = !m.hasInteractiveSession()
+	}
 	return observation
 }
 
-func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, autoRestart bool, planned *plannedStart, recovery *runtimeIdentity) error {
-	observation := m.observeLaunch(name)
-	effect, err := m.acceptLaunch(ctx, name, autoRestart, planned, recovery, observation)
-	if err != nil || effect == nil {
+// launchUnitOwnedOp runs one start under the unit gate, which the caller holds.
+// The adapters below only do the work and report what they saw; admission and
+// finishLaunchLocked are the only places that change the unit's state.
+func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, planned *plannedStart, recovery *runtimeIdentity) error {
+	observation := m.observeLaunch(name, planned, recovery != nil)
+	effect, err := m.acceptLaunch(ctx, name, planned, recovery, observation)
+	if effect == nil {
 		return err
 	}
 	defer m.releaseLaunch(effect)
-	u, revision, evicted, owned := effect.unit, effect.revision, effect.previous, effect.previousUnit
-	if evicted != nil {
-		cleanupErr := m.stopProcess(evicted, stopTimeout(owned))
+	return m.finishLaunch(effect, m.performLaunch(effect))
+}
+
+func (m *Manager) performLaunch(effect *launchEffect) launchResult {
+	name, u := effect.owner.name, effect.unit
+	if evicted := effect.previous; evicted != nil {
+		cleanupErr := m.stopProcess(evicted, stopTimeout(effect.previousUnit))
 		if cleanupErr == nil && evicted.Alive() {
 			cleanupErr = fmt.Errorf("process remains alive after previous invocation cleanup")
 		}
 		stillOwned := m.applyPreviousCleanup(effect, cleanupErr)
 		if cleanupErr != nil {
-			return fmt.Errorf("previous invocation cleanup: %w", cleanupErr)
+			return reportLaunch(fmt.Errorf("previous invocation cleanup: %w", cleanupErr))
 		}
 		if !stillOwned {
-			return fmt.Errorf("start superseded during previous invocation cleanup")
+			return reportLaunch(fmt.Errorf("start superseded during previous invocation cleanup"))
 		}
 	}
-
-	if u == nil {
-		return fmt.Errorf("unit %q is not loaded", name)
+	switch {
+	case u.Kind == unit.KindTimer:
+		return reportLaunch(m.armTimer(u, effect.revision))
+	case u.Kind == unit.KindRegistry:
+		return reportLaunch(m.armRegistry(u, effect.revision))
+	case u.Kind == unit.KindEventLog:
+		return reportLaunch(m.armEventLog(u, effect.revision))
+	case u.Kind == unit.KindPath:
+		return reportLaunch(m.armPath(u, effect.revision))
+	case u.Kind != unit.KindService || u.Service == nil:
+		return launchResult{}
 	}
-	if u.RequiresInteractiveSession && !m.hasInteractiveSession() {
-		return core.ErrSkipped
-	}
-	if u.Kind == unit.KindTimer {
-		return m.armTimer(u, revision)
-	}
-	if u.Kind == unit.KindRegistry {
-		return m.armRegistry(u, revision)
-	}
-	if u.Kind == unit.KindEventLog {
-		return m.armEventLog(u, revision)
-	}
-	if u.Kind == unit.KindPath {
-		return m.armPath(u, revision)
-	}
-	if u.Kind != unit.KindService || u.Service == nil {
-		return nil
-	}
-	svc := u.Service
-	native := svc.Type == unit.TypeSCM || svc.Type == unit.TypeScheduledTask
+	native := effect.native()
 	m.recordServiceLaunch(effect, native)
-	if svc.Type == unit.TypeSCM {
-		return m.startSCM(ctx, name, u, autoRestart, effect.owner)
-	}
-	if svc.Type == unit.TypeScheduledTask {
-		return m.startTask(ctx, name, u, autoRestart, effect.owner)
+	if native {
+		if u.Service.Type == unit.TypeSCM {
+			return m.startSCM(effect.ctx, u)
+		}
+		return m.startTask(effect.ctx, u)
 	}
 	if err := m.closeNotify(name); err != nil {
-		return err
+		return reportLaunch(fmt.Errorf("notification cleanup: %w", err))
 	}
 	m.stopWatchdog(name)
 
 	// Resolve prior output before creating a replacement process. A timed-out
 	// stream remains owned and requires an explicit cleanup retry.
-	if err := m.waitJournalContext(ctx, name, stopTimeout(u)); err != nil {
-		return err
+	if err := m.waitJournalContext(effect.ctx, name, stopTimeout(u)); err != nil {
+		return reportLaunch(err)
 	}
+	return m.launchProcess(effect)
+}
 
+func (m *Manager) launchProcess(effect *launchEffect) launchResult {
+	ctx, name, svc := effect.ctx, effect.owner.name, effect.unit.Service
 	inv := journal.NewInvocationID()
 	// Record the invocation first: recovery after a failed start continues
 	// with the invocation's definition, which must be this one.
@@ -142,10 +133,7 @@ func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, autoRestar
 		}
 		info, err := lookup(svc.User)
 		if err != nil {
-			err = &runtime.AccountError{Account: svc.User, Err: err}
-			m.failAccountStart(effect, err)
-			m.maybeRestart(name, core.ExitFailure, svc)
-			return err
+			return reportLaunch(&runtime.AccountError{Account: svc.User, Err: err}).retryable()
 		}
 		userSID = info.SID
 		m.recordInvocationUser(effect, userSID)
@@ -157,10 +145,10 @@ func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, autoRestar
 		var err error
 		nrt, err = m.openNotify(name, inv, userSID)
 		if err != nil {
-			return errors.Join(err, m.disposeNotify(nrt))
+			return reportLaunch(err, launchFault{"notification cleanup", m.disposeNotify(nrt)}).retryable()
 		}
 		if !m.adoptLaunchNotify(effect, nrt) {
-			return errors.Join(fmt.Errorf("manager closed during notification open"), m.disposeNotify(nrt))
+			return reportLaunch(fmt.Errorf("manager closed during notification open"), launchFault{"notification cleanup", m.disposeNotify(nrt)})
 		}
 		wd := time.Duration(0)
 		if svc.WatchdogMode == unit.WatchdogModeNotify {
@@ -184,15 +172,10 @@ func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, autoRestar
 		// TimeoutStartSec bounds READY=1, not CreateProcess.
 		spec.TimeoutStart = 0
 	}
-
 	if svc.HasReadinessProbe() {
 		var cancel context.CancelFunc
 		ctx, cancel = m.clockTimeout(ctx, svc.TimeoutStartSec)
-		if !m.registerStartWait(effect, cancel) {
-			cancel()
-		}
 		defer cancel()
-		defer m.clearStartWait(effect)
 		spec.TimeoutStart = 0 // one shared creation/readiness budget above
 	}
 	launching := m.trackLaunchingJob(&spec, processOwner{unit: name, invocation: inv}, func(pid int, job runtime.Job) {
@@ -217,178 +200,150 @@ func (m *Manager) launchUnitOwnedOp(ctx context.Context, name string, autoRestar
 			// The launcher could not finish cleanup after process creation.
 			// This operation retains the record, and the unit lock excludes a
 			// replacement. Preserve ownership even if stop/close overtook it.
-			m.retainLaunchFailure(effect, proc, pid, err)
+			m.retainLaunchFailure(effect, proc, pid)
 			m.attachMainCapture(effect, proc, inv)
 		}
-		err = errors.Join(err, m.closeNotify(name))
+		result := reportLaunch(err, launchFault{"notification cleanup", m.closeNotify(name)}).retryable()
+		result.process = proc
 		var st *runtime.ExitStatus
-		var account *runtime.AccountError
-		if proc == nil && errors.As(err, &st) {
-			m.maybeRestart(name, classifyWait(err), svc)
-		} else if proc == nil && errors.As(err, &account) {
-			m.failAccountStart(effect, err)
-			m.maybeRestart(name, core.ExitFailure, svc)
+		if errors.As(err, &st) {
+			result.kind = classifyWait(err)
 		}
-		return err
+		return result
 	}
 	if nrt != nil {
 		nrt.SetMain(proc.PID(), proc.Job())
 	}
 	m.attachMainCapture(effect, proc, inv)
-
-	alive := false
-	if autoRestart && svc.Type != unit.TypeNotify {
-		alive = proc.Alive()
-	}
-	if !m.adoptProcess(processAdoption{effect: effect, process: proc, pid: pid, autoRestart: autoRestart, alive: alive}) {
+	if !m.adoptProcess(effect, proc, pid) {
 		if spec.UserSession {
 			m.endSessionLaunch(effect)
 		}
-		stopErr := m.stopProcess(proc, stopTimeout(u))
-		if stopErr == nil && proc.Alive() {
-			stopErr = fmt.Errorf("process remains alive after late launch cleanup")
-		}
-		notifyErr := m.closeNotify(name)
-		m.applyLateLaunchCleanup(effect, proc, stopErr)
-		return errors.Join(fmt.Errorf("start superseded during process creation"), stopErr, notifyErr)
+		return m.abandonLaunch(effect, proc, fmt.Errorf("start superseded during process creation"))
 	}
 	m.untrackLaunchingJob(launching) // published as rt.proc
 	if spec.User != "" {
 		m.adoptLaunchLogon(effect, proc, userSID)
 	}
-	gen := effect.owner.gen
 
 	if svc.Type == unit.TypeOneshot {
-		waitCtx, cancel := m.clockTimeout(ctx, svc.TimeoutStartSec)
-		if !m.registerStartWait(effect, cancel) {
-			cancel()
+		return m.waitOneshot(effect, proc)
+	}
+	if svc.WaitsForReadiness() {
+		var err error
+		if svc.HasReadinessProbe() {
+			err = m.waitProbeReadiness(ctx, effect.owner, proc, svc)
+		} else {
+			err = m.waitReady(ctx, name, proc, svc.TimeoutStartSec)
 		}
-		err := proc.Wait(waitCtx)
-		if err == nil && jobLimitHit(proc) {
-			err = errors.New(core.ReasonResourceLimit)
-		}
-		if waitCtx.Err() != nil {
-			err = fmt.Errorf("TimeoutStartSec exceeded: %w", waitCtx.Err())
-		}
-		cancel()
-		m.clearStartWait(effect)
-		// A oneshot whose session signed out before it completed failed its
-		// start, also when its process exited 0.
-		err, signedOut := m.sessionEndCause(effect, proc, err)
 		if err != nil {
-			kind := classifyWait(err)
-			if signedOut {
-				kind = core.ExitFailure
-			}
-			stopErr := m.stopProcess(proc, stopTimeout(u))
-			if stopErr == nil && proc.Alive() {
-				stopErr = fmt.Errorf("process remains alive after stop")
-			}
-			m.applyOneshotCleanup(effect, proc, stopErr, err)
-			go m.watch(name, proc)
-			if stopErr == nil {
-				m.maybeRestart(name, kind, svc)
-			}
-			return errors.Join(err, stopErr)
+			err, _ = m.sessionEndCause(effect, proc, err)
+			return m.abandonLaunch(effect, proc, err).retryable()
 		}
-		var helperErr error
-		stopCtx, cancelStop := m.clockTimeout(ctx, stopTimeout(u))
-		defer cancelStop()
-		if !svc.RemainAfterExit {
-			helperErr = m.cooperativeStop(stopCtx, effect.owner, u, proc, true)
+	}
+	return launchResult{process: proc}
+}
+
+// waitOneshot waits for the exit of a oneshot and releases everything the
+// invocation owned, so that its outcome is final when it is published.
+func (m *Manager) waitOneshot(effect *launchEffect, proc runtime.Process) launchResult {
+	name, u, svc := effect.owner.name, effect.unit, effect.unit.Service
+	waitCtx, cancel := m.clockTimeout(effect.ctx, svc.TimeoutStartSec)
+	err := proc.Wait(waitCtx)
+	if err == nil && jobLimitHit(proc) {
+		err = errors.New(core.ReasonResourceLimit)
+	}
+	if effect.ctx.Err() != nil {
+		err = fmt.Errorf("start canceled: %w", effect.ctx.Err())
+	} else if waitCtx.Err() != nil {
+		err = fmt.Errorf("TimeoutStartSec exceeded: %w", waitCtx.Err())
+	}
+	cancel()
+	// A oneshot whose session signed out before it completed failed its
+	// start, also when its process exited 0.
+	err, signedOut := m.sessionEndCause(effect, proc, err)
+	if err != nil {
+		result := m.abandonLaunch(effect, proc, err).retryable()
+		if !signedOut {
+			result.kind = classifyWait(err)
 		}
-		// Drain the final bytes before watch closes the process's pipe handles.
-		if job := proc.Job(); job != nil {
-			if err := job.Kill(); err != nil {
-				m.applyOneshotCleanup(effect, proc, err, nil)
-				return err
-			}
-		}
-		journalErr := m.waitJournalContext(stopCtx, name, stopTimeout(u))
-		cleanupErr := m.stopProcessContext(stopCtx, proc, stopTimeout(u))
+		return result
+	}
+	// The work is done: a stop that arrives now waits for this bounded
+	// teardown, as before, instead of cutting ExecStop= short.
+	stopCtx, cancelStop := m.clockTimeout(effect.operation, stopTimeout(u))
+	defer cancelStop()
+	var helperErr, journalErr, cleanupErr error
+	if !svc.RemainAfterExit {
+		helperErr = m.cooperativeStop(stopCtx, effect.owner, u, proc, true)
+	}
+	// Drain the final bytes before Stop closes the process's pipe handles.
+	if job := proc.Job(); job != nil {
+		cleanupErr = job.Kill()
+	}
+	if cleanupErr == nil {
+		journalErr = m.waitJournalContext(stopCtx, name, stopTimeout(u))
+		cleanupErr = m.stopProcessContext(stopCtx, proc, stopTimeout(u))
 		if cleanupErr == nil && proc.Alive() {
 			cleanupErr = fmt.Errorf("process remains alive after oneshot cleanup")
 		}
-		notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
-		when, signedOut, err := m.completeOneshot(ctx, effect, proc, cleanupErr, errors.Join(helperErr, journalErr))
-		if err != nil || notifyErr != nil {
-			if signedOut && notifyErr == nil {
-				m.maybeRestart(name, core.ExitFailure, svc)
-			}
-			return errors.Join(err, notifyErr)
-		}
-		if m.engine != nil {
-			m.engine.UnitActive(name, when)
-		}
-		m.maybeRestart(name, core.ExitSuccess, svc)
-		return nil
 	}
-
-	if svc.WaitsForReadiness() {
-		var readyErr error
-		if svc.HasReadinessProbe() {
-			readyErr = m.waitProbeReadiness(ctx, effect.owner, proc, svc)
-		} else {
-			readyErr = m.waitReady(ctx, name, proc, svc.TimeoutStartSec)
-		}
-		if readyErr != nil {
-			readyErr, _ = m.sessionEndCause(effect, proc, readyErr)
-		}
-		if err := readyErr; err != nil {
-			stopping := m.acceptReadinessFailure(effect, proc, err)
-			stopErr := m.stopProcess(proc, stopTimeout(u))
-			if stopErr == nil && proc.Alive() {
-				stopErr = fmt.Errorf("process remains alive after readiness cleanup")
-			}
-			notifyErr := m.closeNotify(name)
-			m.applyReadinessCleanup(effect, proc, stopErr)
-			if !stopping && stopErr == nil && notifyErr == nil {
-				m.maybeRestart(name, core.ExitFailure, svc)
-			}
-			return errors.Join(err, stopErr, notifyErr)
-		}
-	}
-
-	when, accepted := m.acceptProcessActivation(ctx, effect, proc)
-	if !accepted {
-		if reason, signedOut := m.sessionEndCause(effect, proc, nil); signedOut {
-			return m.failStartBeforeActivation(effect, proc, reason)
-		}
-	}
-	if accepted {
-		if m.engine != nil {
-			m.engine.UnitActive(name, when)
-		}
-		if svc.WatchdogEnabled() {
-			m.startWatchdog(name, svc, gen)
-		}
-	}
-
-	go m.watch(name, proc)
-	if !accepted && svc.WaitsForReadiness() {
-		// Readiness arrived after an accepted stop, cancellation or shutdown
-		// refused the activation. The stop owns the unit; this start did not
-		// complete and must not report success.
-		return fmt.Errorf("start superseded after readiness")
-	}
-	return nil
+	notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
+	result := reportLaunch(nil,
+		launchFault{"oneshot cleanup", cleanupErr}, launchFault{"ExecStop", helperErr},
+		launchFault{"", journalErr}, launchFault{"notification cleanup", notifyErr})
+	result.process, result.ended, result.completed = proc, cleanupErr == nil, true
+	return result
 }
 
-// failStartBeforeActivation fails a start whose process is published but not
-// active, as a readiness failure does: cleanup, the error, and Restart= once.
-func (m *Manager) failStartBeforeActivation(effect *launchEffect, proc runtime.Process, err error) error {
-	name, u := effect.owner.name, effect.unit
-	stopping := m.acceptReadinessFailure(effect, proc, err)
-	stopErr := m.stopProcess(proc, stopTimeout(u))
+// abandonLaunch ends the process of a start that failed before activation. The
+// failure is published after this, by the same decision as every other outcome.
+func (m *Manager) abandonLaunch(effect *launchEffect, proc runtime.Process, cause error) launchResult {
+	m.acceptLaunchCleanup(effect, proc)
+	stopErr := m.stopProcess(proc, stopTimeout(effect.unit))
 	if stopErr == nil && proc.Alive() {
 		stopErr = fmt.Errorf("process remains alive after start cleanup")
 	}
-	notifyErr := m.closeNotify(name)
-	m.applyReadinessCleanup(effect, proc, stopErr)
-	if !stopping && stopErr == nil && notifyErr == nil {
-		m.maybeRestart(name, core.ExitFailure, u.Service)
+	notifyErr := m.closeNotify(effect.owner.name)
+	var early *earlyExitError
+	if errors.As(cause, &early) {
+		if code, exited := proc.ExitCode(); exited {
+			cause = fmt.Errorf("%w: %w", cause, &runtime.ExitStatus{Code: code})
+		}
 	}
-	return errors.Join(err, stopErr, notifyErr)
+	result := reportLaunch(cause, launchFault{"start cleanup", stopErr}, launchFault{"notification cleanup", notifyErr})
+	result.process, result.ended = proc, stopErr == nil
+	return result
+}
+
+// finishLaunch turns the result of an attempt into the unit's outcome and
+// starts the workers that outcome needs. The unit gate is still held.
+func (m *Manager) finishLaunch(effect *launchEffect, result launchResult) error {
+	m.mu.Lock()
+	decision := m.finishLaunchLocked(effect, result)
+	m.mu.Unlock()
+	if decision.abandon {
+		result = m.abandonLaunch(effect, result.process, decision.err).retryable()
+		m.mu.Lock()
+		decision = m.finishLaunchLocked(effect, result)
+		m.mu.Unlock()
+	}
+	name, svc := effect.owner.name, effect.unit.Service
+	if decision.err == nil && svc != nil {
+		if m.engine != nil {
+			m.engine.UnitActive(name, decision.when)
+		}
+		if result.process != nil && !result.ended {
+			if svc.WatchdogEnabled() {
+				m.startWatchdog(name, svc, effect.owner.gen)
+			}
+			go m.watch(name, result.process)
+		}
+	}
+	if decision.recovery != nil {
+		go m.runRecovery(decision.recovery)
+	}
+	return decision.err
 }
 
 func (m *Manager) watch(name string, proc runtime.Process) {
@@ -421,23 +376,24 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 		cleanupErr = fmt.Errorf("process remains alive after exit cleanup")
 	}
 	notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
-	if !m.applyProcessExitCleanup(processExitCleanup{effect: effect, err: cleanupErr}) {
-		return
+	cancelStop() // the budget is for the cleanup, not for the restart wait below
+	exit := processExitCompletion{
+		owner: effect.owner, waitErr: err, helperErr: helperErr, limitHit: limitHit,
+		faults: faultDetail(launchFault{"ExecStop", helperErr}, launchFault{"exit cleanup", cleanupErr}, launchFault{"notification cleanup", notifyErr}),
 	}
-	if notifyErr != nil {
-		return
-	}
-	if helperErr != nil {
-		err = errors.Join(err, helperErr)
-	}
-	// Restart waits and relaunches through the same operation lock.
-	release()
-
-	var svc *unit.ServiceSpec
 	if u != nil {
-		svc = u.Service
+		exit.service = u.Service
 	}
-	m.applyProcessExit(processExitCompletion{owner: effect.owner, service: svc, waitErr: err, limitHit: limitHit, suppressed: effect.suppressed})
+	if !m.applyProcessExitCleanup(processExitCleanup{effect: effect, err: cleanupErr, exit: exit.message(), faults: exit.faults}) {
+		return
+	}
+	// The outcome and a restart are decided while the gate is still held, so no
+	// other operation can see the unit between its exit and that decision.
+	work := m.applyProcessExit(exit)
+	release()
+	if work != nil {
+		m.runRecovery(work)
+	}
 }
 
 func waitProcOrLimit(proc runtime.Process) (error, bool) {
@@ -486,78 +442,29 @@ func jobLimitHit(proc runtime.Process) bool {
 	return job != nil && job.ResourceLimitHit()
 }
 
-func (m *Manager) maybeRestart(name string, kind core.ExitKind, svc *unit.ServiceSpec) {
-	if svc == nil || !core.ShouldRestart(svc.Restart, kind) {
-		return
-	}
-	m.mu.Lock()
-	rt := m.units[name]
-	if m.closed || rt == nil || rt.stopping || rt.unavailable {
-		m.mu.Unlock()
-		return
-	}
-	gen := rt.gen
-	owner := runtimeIdentity{name: name, record: rt, gen: gen}
-	m.mu.Unlock()
-	if work := m.acceptRecovery(recoveryRequest{owner: owner, delay: restartDelay(svc)}); work != nil {
-		go m.runRecovery(work)
-	}
-}
-
-func (m *Manager) beginRestart(request recoveryRequest) {
-	work := m.acceptRecovery(request)
-	if work == nil {
-		return
-	}
-	m.runRecovery(work)
-}
-
-// Only accepted work reaches this worker. Existing exit/watchdog workers call
-// it directly; initial launch failures reserve recovery before spawning.
+// runRecovery waits out an accepted delay and relaunches through the unit gate.
+// Whoever cancels the wait has already settled the unit; every other way out
+// goes through launch admission, which settles it.
 func (m *Manager) runRecovery(work *acceptedRecovery) {
+	defer work.cancel()
 	name, owner := work.owner.name, work.owner
-	ctx := work.Context
 	if work.delay > 0 {
 		timer := m.clock().Timer(work.delay)
 		select {
-		case <-ctx.Done():
+		case <-work.Done():
 			timer.Stop()
 			return
 		case <-timer.C():
 		}
-	} else if ctx.Err() != nil {
-		return
 	}
-
-	m.mu.Lock()
-	rt := m.units[name]
-	if m.closed || !owner.currentLocked(m) || rt.stopping || rt.unavailable {
-		m.mu.Unlock()
-		return
-	}
-	m.mu.Unlock()
-
-	unlock, err := m.ops.lockContext(ctx, name)
+	unlock, err := m.ops.lockContext(work, name)
 	if err != nil {
 		return
 	}
 	defer unlock()
-	// Stop, recreation, or another recovery can win while this worker waits
-	// for the unit gate. Validate the same owner inside launch admission too.
-	_ = m.launchUnitOwnedOp(ctx, name, true, nil, &owner)
-}
-
-func (m *Manager) reapFailed(effect failedProcessEffect) {
-	unlock := m.ops.lock(effect.owner.name)
-	defer unlock()
-	if !m.acceptFailedProcessCleanup(effect) {
-		return
-	}
-	err := m.stopProcess(effect.process, defaultStopTimeout)
-	if err == nil && effect.process.Alive() {
-		err = fmt.Errorf("process remains alive after failed-state cleanup")
-	}
-	m.applyFailedProcessCleanup(effect, err)
+	// Stop, recreation, or another start can win while this worker waits for
+	// the unit gate. Admission validates the same owner again.
+	_ = m.launchUnitOwnedOp(work, name, nil, &owner)
 }
 
 func classifyWait(err error) core.ExitKind {
@@ -582,14 +489,6 @@ func waitFailMessage(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-func mainExitMessage(err error) string {
-	var st *runtime.ExitStatus
-	if errors.As(err, &st) && st.SignalEquivalent() {
-		return err.Error()
-	}
-	return "main process exited"
 }
 
 func restartDelay(svc *unit.ServiceSpec) time.Duration {
