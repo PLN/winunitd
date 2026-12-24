@@ -32,7 +32,7 @@ func (m *Manager) replaceLocked(units []*unit.Unit, g *core.Graph, links map[str
 			continue
 		}
 		if rt.retainWithoutConfig() {
-			rt.unavailable = true
+			rt.unavailable, rt.removed = true, true
 			rt.enabled = false
 			rt.targets = nil
 			waiting := rt.sub == core.SubAutoRestart

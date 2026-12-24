@@ -270,9 +270,8 @@ func (h *host) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<-
 				if isStopCmd(c.Cmd) {
 					// Cancel the host. serve() then runs ordered unit stop
 					// and closes the daemon Job Object (DESIGN.md §42).
-					hint := uint32(StopPendingWaitHint / time.Millisecond)
-					checkpoint := uint32(1)
-					changes <- svc.Status{State: svc.StopPending, WaitHint: hint, CheckPoint: checkpoint}
+					current = svc.Status{State: svc.StopPending, WaitHint: uint32(StopPendingWaitHint / time.Millisecond), CheckPoint: 1}
+					changes <- current
 					cancel()
 					tick := stopPendingTick
 					if tick <= 0 {
@@ -293,8 +292,16 @@ func (h *host) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<-
 							}
 							return false, 0
 						case <-ticker.C:
-							checkpoint++
-							changes <- svc.Status{State: svc.StopPending, WaitHint: hint, CheckPoint: checkpoint}
+							current.CheckPoint++
+							changes <- current
+						case req, ok := <-r:
+							// Windows waits for whoever sends a control until
+							// it is taken. Only a question needs an answer.
+							if !ok {
+								r = nil
+							} else if req.Cmd == svc.Interrogate {
+								changes <- current
+							}
 						}
 					}
 				}

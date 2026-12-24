@@ -91,7 +91,8 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		noteStartupFailure(baseDir, nil, err)
 		return err
 	}
-	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, m, job, nil, stderr)) }()
+	var served serveResult
+	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, served, m, job, nil, stderr)) }()
 
 	rel, loadErr := m.Reload()
 	if loadErr != nil {
@@ -113,14 +114,15 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		noteStartupFailure(baseDir, m, err)
 		return err
 	}
-	defer lis.Close()
 	fmt.Fprintf(stderr, "winunitd: user manager %s loaded %d units, listening on %s\n", sid, rel.Loaded, lis.Addr())
 
-	serverErr := make(chan error, 1)
+	serving := make(chan serveResult, 1)
 	go func() {
-		err := protocol.Serve(ctx, lis, m, protocol.UserAuthorizer(sid))
+		result := serveEndpoints(ctx, nil, func(ctx context.Context) error {
+			return protocol.Serve(ctx, lis, m, protocol.UserAuthorizer(sid))
+		})
 		cancel() // listener failure also cancels unfinished boot work
-		serverErr <- err
+		serving <- result
 	}()
 	// As in the SYSTEM manager, pending readiness must not hide status/stop
 	// or prevent a boot workload from consulting its own control endpoint.
@@ -137,5 +139,6 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	go runtime.WatchSessions(ctx, nil, ch)
 	go m.WatchGraphicalSession(ctx, ch)
 
-	return <-serverErr
+	served = <-serving
+	return served.all()
 }

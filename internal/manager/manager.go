@@ -289,8 +289,13 @@ func (m *Manager) closePass() error {
 		h.cancel()
 	}
 	m.mu.Unlock()
-	helperErr := m.joinStopHelpers(helpers)
+	result := m.joinStopHelpers(helpers)
 	m.mu.Lock()
+	for _, name := range m.names() {
+		if m.units[name].launchAbandoned {
+			result = errors.Join(result, fmt.Errorf("%s: left behind at close: %w", name, ErrLaunchPending))
+		}
+	}
 	tds := m.closePending
 	m.closePending = nil
 	for _, rt := range m.units {
@@ -300,7 +305,6 @@ func (m *Manager) closePass() error {
 	for _, td := range tds {
 		td.cancelNonblocking()
 	}
-	result := helperErr
 	var pending []unitTeardown
 	for _, td := range tds {
 		if err := td.closeBlocking(); err != nil {
@@ -891,12 +895,21 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 }
 
 func (m *Manager) executeStartOperation(ctx context.Context, name string, origin activationOrigin, tx, stopPlan *core.Transaction, definitions map[string]*plannedStart) (*protocol.UnitResult, error) {
+	var stopErr error
 	if stopPlan != nil {
-		if _, err := stopPlan.ExecuteStop(ctx, core.StopFunc(m.stopAcceptedUnitCtx)); err != nil {
-			return nil, protocol.ErrFailed(waitFailMessage(err))
+		run, err := stopPlan.ExecuteStop(ctx, core.StopFunc(m.stopAcceptedUnitCtx))
+		stopErr = unitStopErrors(run, err)
+		if err == nil && stopErr == nil {
+			stopErr = ctx.Err()
 		}
+		if err != nil || ctx.Err() != nil {
+			return nil, protocol.ErrFailed(waitFailMessage(stopErr))
+		}
+		// Only dependent units failed to stop. The others start again, and the
+		// operation then fails with the names.
 	}
 	_, err := tx.Execute(ctx, operationStarter{manager: m, definitions: definitions})
+	err = errors.Join(stopErr, err)
 	message := waitFailMessage(err)
 	m.mu.Lock()
 	defer m.mu.Unlock()

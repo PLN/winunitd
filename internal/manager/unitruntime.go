@@ -24,6 +24,7 @@ type unitRuntime struct {
 	enabled            bool
 	targets            []string
 	unavailable        bool // latest reload has no valid configuration for this record
+	removed            bool // a reload during this invocation had none
 	operations         int  // in-flight lifecycle calls retain the record across reload
 
 	state             core.State
@@ -39,6 +40,8 @@ type unitRuntime struct {
 	restartAttempt    uint32 // saturating exponent step since the last explicit launch
 	restartDelay      time.Duration
 	restartGeneration uint64
+	refusedRestart    *refusedRestart
+	launchAbandoned   bool // shutdown went on without this start, which is still inside the OS
 	stopping          bool
 	terminated        bool
 	cleanup           cleanupResources
@@ -125,9 +128,27 @@ func (rt *unitRuntime) sameOp(gen uint64, proc runtime.Process) bool {
 	return true
 }
 
+// refusedRestart is an automatic restart that only the unfinished stop helper
+// of the ended invocation refused. Releasing that helper reserves it once;
+// whatever cancels a restart forgets it.
+type refusedRestart struct {
+	helper  *stopHelperWork
+	request recoveryRequest
+}
+
+// rememberRestart keeps a restart that Restart= wants for an invocation whose
+// own process is gone, when its stop helper is what still blocks it. After its
+// file was removed there is none, also when a unit of that name has returned.
+func (rt *unitRuntime) rememberRestart(request recoveryRequest) {
+	if rt.stopHelper != nil && rt.proc == nil && !rt.stopping && !rt.removed {
+		rt.refusedRestart = &refusedRestart{helper: rt.stopHelper, request: request}
+	}
+}
+
 func (rt *unitRuntime) cancelRestart() {
 	if rt != nil {
 		rt.restartDelay = 0
+		rt.refusedRestart = nil
 	}
 	if rt == nil || rt.restartCancel == nil {
 		return
@@ -163,6 +184,7 @@ func (rt *unitRuntime) detachAsync() unitTeardown {
 		return unitTeardown{}
 	}
 	rt.restartDelay = 0
+	rt.refusedRestart = nil
 	td := unitTeardown{
 		start:    rt.startCancel,
 		watchdog: rt.watchdog,

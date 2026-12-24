@@ -145,11 +145,16 @@ func (m *Manager) runBoundStops() {
 		m.mu.Unlock()
 		if err == nil {
 			m.warnStopConflict(plan)
-			_, err = plan.ExecuteStop(task.ctx, core.StopFunc(func(ctx context.Context, name string) error {
+			var run *core.Run
+			run, err = plan.ExecuteStop(task.ctx, core.StopFunc(func(ctx context.Context, name string) error {
 				return m.stopBoundMember(ctx, members[name])
 			}))
+			err = unitStopErrors(run, err)
 		}
 		message := waitFailMessage(err)
+		if err != nil {
+			err = protocol.ErrFailed(message) // one error, so that every name is kept
+		}
 		m.mu.Lock()
 		result := &protocol.UnitResult{Unit: names[0], ActiveState: m.stateOfLocked(names[0]).String()}
 		if err != nil {

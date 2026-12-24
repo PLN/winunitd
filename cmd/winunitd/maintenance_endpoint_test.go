@@ -3,12 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/runtime"
 )
 
 func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
@@ -27,7 +34,7 @@ func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			ready := make(chan struct{})
-			done := make(chan error, 1)
+			done := make(chan serveResult, 1)
 			h := protocol.HandlerFunc(func(context.Context, string, json.RawMessage) (any, error) { return nil, nil })
 			go func() {
 				done <- serveControlEndpoints(ctx, control, maintenance, h, protocol.AllowAdmin, func() { close(ready) })
@@ -43,8 +50,8 @@ func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
 				_ = maintenance.Close()
 			}
 			select {
-			case err := <-done:
-				if err == nil {
+			case result := <-done:
+				if result.err == nil {
 					t.Fatal("listener failure was hidden")
 				}
 			case <-time.After(3 * time.Second):
@@ -56,6 +63,57 @@ func TestControlListenerFailureClosesBothEndpoints(t *testing.T) {
 					conn.Close()
 					t.Fatal("listener remained available after sibling failure")
 				}
+			}
+		})
+	}
+}
+
+// Endpoints whose listener does not close share one limit, and the failure that
+// ended serving is kept. Without one the service still ends as stopped, because
+// SCM starts a failed service again, and only the record tells.
+func TestStuckEndpointsShareOneLimit(t *testing.T) {
+	limit := endpointCloseLimit
+	endpointCloseLimit = 100 * time.Millisecond
+	t.Cleanup(func() { endpointCloseLimit = limit })
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed=%v", failed), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			broken := errors.New("injected accept failure")
+			done := make(chan serveResult, 1)
+			go func() {
+				stuck := func(ctx context.Context) error { <-ctx.Done(); select {} }
+				first := stuck
+				if failed {
+					first = func(context.Context) error { return broken }
+				}
+				done <- serveEndpoints(ctx, nil, first, stuck)
+			}()
+			requested := time.Now()
+			if !failed {
+				cancel()
+			}
+			select {
+			case result := <-done:
+				if errors.Is(result.err, broken) != failed || runtime.IsCancellation(result.err) == failed {
+					t.Fatalf("service result: %v", result.err)
+				}
+				base := t.TempDir()
+				if err := finish(base, result, nil, nil, nil, io.Discard); err != nil {
+					t.Fatalf("cleanup: %v", err)
+				}
+				log, err := os.ReadFile(journal.DaemonLogPath(base))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(log), errEndpointsOpen.Error()) || strings.Contains(string(log), broken.Error()) != failed {
+					t.Fatalf("records:\n%s", log)
+				}
+				if took := result.stopped.Sub(requested); took > endpointCloseLimit {
+					t.Fatalf("the stop counts from %v after the request", took)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("waited for a stuck listener")
 			}
 		})
 	}
@@ -87,7 +145,7 @@ func TestMaintenanceSurvivesOrdinaryConnectionSaturation(t *testing.T) {
 		return protocol.Peer{Administrator: true}, nil
 	}
 	ready := make(chan struct{})
-	done := make(chan error, 1)
+	done := make(chan serveResult, 1)
 	go func() {
 		done <- serveControlEndpoints(ctx, control, maintenance, &manager.Control{Units: m}, auth, func() { close(ready) })
 	}()

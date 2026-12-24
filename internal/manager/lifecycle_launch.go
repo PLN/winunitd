@@ -270,6 +270,7 @@ func (m *Manager) releaseLaunch(effect *launchEffect) {
 	defer m.mu.Unlock()
 	rt := effect.owner.record
 	rt.operations--
+	rt.launchAbandoned = false
 	// The unit gate excludes another launch, so this is still ours. Close may
 	// have taken it already.
 	if rt.startCancel != nil {
@@ -331,6 +332,7 @@ func (m *Manager) recordInvocation(effect *launchEffect, invocation, userSID str
 		rt.invocationUnit = effect.unit
 		rt.invocationRevision = effect.revision
 		rt.invocation = invocation
+		rt.removed = false
 		rt.invocationUserSID = userSID
 		rt.invocationLogon, rt.invocationSession, rt.sessionEnded = "", 0, false
 		rt.launchingSession, rt.launchLogoffs = false, nil

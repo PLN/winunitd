@@ -57,6 +57,10 @@ func (l *winLauncher) Start(ctx context.Context, spec StartSpec) (Process, error
 		return nil, fmt.Errorf("ExecStart is empty")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if spec.Type == unit.TypeSimple && spec.TimeoutStart > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, spec.TimeoutStart)
@@ -69,7 +73,10 @@ func (l *winLauncher) Start(ctx context.Context, spec StartSpec) (Process, error
 	}
 	ch := make(chan outcome, 1)
 	go func() {
-		p, err := l.create(spec)
+		p, err := l.create(ctx, spec)
+		if err == ctx.Err() {
+			err = nil // reported below, from ctx itself
+		}
 		ch <- outcome{p, err}
 	}()
 
@@ -99,15 +106,17 @@ func failedProcessStart(p *winProc, cause error) (Process, error) {
 	return nil, cause
 }
 
-func (l *winLauncher) create(spec StartSpec) (*winProc, error) {
-	return l.createWith(spec, OpenUnitJobWith, makeStdPipe, openNUL)
+func (l *winLauncher) create(ctx context.Context, spec StartSpec) (*winProc, error) {
+	return l.createWith(ctx, spec, OpenUnitJobWith, makeStdPipe, openNUL)
 }
 
-func (l *winLauncher) createWith(spec StartSpec, openJob func(JobLimits) (*UnitJob, error), openPipe func() (windows.Handle, windows.Handle, error), openInput func() (windows.Handle, error)) (*winProc, error) {
-	return l.createWithSetup(spec, openJob, openPipe, openInput, processSetup{})
+func (l *winLauncher) createWith(ctx context.Context, spec StartSpec, openJob func(JobLimits) (*UnitJob, error), openPipe func() (windows.Handle, windows.Handle, error), openInput func() (windows.Handle, error)) (*winProc, error) {
+	return l.createWithSetup(ctx, spec, openJob, openPipe, openInput, processSetup{})
 }
 
-func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*UnitJob, error), openPipe func() (windows.Handle, windows.Handle, error), openInput func() (windows.Handle, error), setup processSetup) (_ *winProc, err error) {
+// A launch whose ctx has ended creates nothing more and never runs the program.
+// The Windows calls themselves cannot be cancelled.
+func (l *winLauncher) createWithSetup(ctx context.Context, spec StartSpec, openJob func(JobLimits) (*UnitJob, error), openPipe func() (windows.Handle, windows.Handle, error), openInput func() (windows.Handle, error), setup processSetup) (_ *winProc, err error) {
 	p := &winProc{}
 	if setup.openAccount == nil {
 		setup.openAccount = OpenAccountSession
@@ -154,6 +163,10 @@ func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*
 				err = &AccountError{Account: spec.User, Err: &sessionGoneError{ID: p.logonSession, Cause: err}}
 			}
 		}()
+		// Opening the account session can take long.
+		if ctx.Err() != nil {
+			return p, ctx.Err()
+		}
 	}
 	job, err := openJob(spec.Limits)
 	p.job = job
@@ -256,7 +269,7 @@ func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*
 	if err := p.closeLaunchHandles(); err != nil {
 		return p, err
 	}
-	if err := l.finishProcessSetup(p, spec, setup); err != nil {
+	if err := l.finishProcessSetup(ctx, p, spec, setup); err != nil {
 		return p, err
 	}
 	if p.account != nil {
@@ -283,7 +296,7 @@ type processSetup struct {
 	closeThread  func(windows.Handle) error
 }
 
-func (l *winLauncher) finishProcessSetup(p *winProc, spec StartSpec, setup processSetup) error {
+func (l *winLauncher) finishProcessSetup(ctx context.Context, p *winProc, spec StartSpec, setup processSetup) error {
 	if setup.assignDaemon == nil {
 		setup.assignDaemon = assignDaemonProcess
 	}
@@ -315,6 +328,9 @@ func (l *winLauncher) finishProcessSetup(p *winProc, spec StartSpec, setup proce
 		if err := setup.priority(p.process, spec.Limits.IoPriority); err != nil {
 			return err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if _, err := setup.resume(p.thread); err != nil {
 		return fmt.Errorf("ResumeThread: %w", err)

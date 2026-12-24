@@ -353,6 +353,12 @@ RestartSec=5s
 	launch.releaseExits()
 	waitSub(t, m, "foo.service", core.SubAutoRestart)
 	waitCond(t, fk.Waiting)
+	// Reload keeps a unit whose last output is still being read.
+	waitCond(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.units["foo.service"].capture.Complete()
+	})
 
 	if err := os.Remove(filepath.Join(units, "foo.service")); err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ func TestPostCreationSetupFailuresRetainNativeOwnership(t *testing.T) {
 					}
 				}
 				spec := StartSpec{Argv: []string{testAbs(t), winunitdHelperArgPrefix + "sleep"}, Env: helperEnv("WINUNITD_JOB_HELPER=sleep"), Limits: JobLimits{IoPrioritySet: true, IoPriority: 2}}
-				p, cause := (&winLauncher{daemon: outer}).createWithSetup(spec, OpenUnitJobWith, makeStdPipe, openNUL, setup)
+				p, cause := (&winLauncher{daemon: outer}).createWithSetup(context.Background(), spec, OpenUnitJobWith, makeStdPipe, openNUL, setup)
 				if p == nil {
 					t.Fatal("post-creation failure lost resource owner")
 				}
@@ -134,7 +134,7 @@ func TestSessionLogonLaunchFailureAfterSignOutIsAccountError(t *testing.T) {
 			}
 			openJob := func(JobLimits) (*UnitJob, error) { return nil, injected }
 			spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserSession: true}
-			p, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup)
+			p, err := (&winLauncher{}).createWithSetup(context.Background(), spec, openJob, makeStdPipe, openNUL, setup)
 			if owner, cleanup := failedProcessStart(p, err); owner != nil || !errors.Is(cleanup, err) {
 				t.Fatalf("failed launch cleanup: owner=%v error=%v", owner != nil, cleanup)
 			}
@@ -163,7 +163,7 @@ func TestMissingHelperIsAnAccountError(t *testing.T) {
 		return nil, errors.New("unexpected logon")
 	}}
 	spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`}
-	_, err := (&winLauncher{}).createWithSetup(spec, OpenUnitJobWith, makeStdPipe, openNUL, setup)
+	_, err := (&winLauncher{}).createWithSetup(context.Background(), spec, OpenUnitJobWith, makeStdPipe, openNUL, setup)
 	var account *AccountError
 	want := filepath.Join(filepath.Dir(testAbs(t)), helper.Program)
 	if !errors.As(err, &account) || !strings.Contains(err.Error(), want) {
@@ -200,7 +200,7 @@ func TestLaunchSharesAnotherProcessAccountSession(t *testing.T) {
 				return &AccountSession{Logon: LogonS4U}, nil
 			}}
 			spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserLogonOf: main}
-			helper, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup)
+			helper, err := (&winLauncher{}).createWithSetup(context.Background(), spec, openJob, makeStdPipe, openNUL, setup)
 			if !errors.Is(err, injected) || opened != 0 || helper.account != session || helper.logon != LogonS4U {
 				t.Fatalf("launch opened %d sessions, error %v; want the invocation's session", opened, err)
 			}
@@ -216,7 +216,7 @@ func TestLaunchSharesAnotherProcessAccountSession(t *testing.T) {
 			}
 
 			main.account = &AccountSession{Logon: LogonS4U, plat: accountPlatform{keeper: keeper}}
-			if _, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup); !errors.Is(err, injected) || opened != 1 {
+			if _, err := (&winLauncher{}).createWithSetup(context.Background(), spec, openJob, makeStdPipe, openNUL, setup); !errors.Is(err, injected) || opened != 1 {
 				t.Fatalf("launch after the keeper ended: %d logons, %v", opened, err)
 			}
 		})
@@ -245,7 +245,7 @@ func TestLaunchOnAnotherProcessLogon(t *testing.T) {
 	injected := errors.New("injected job failure")
 	openJob := func(JobLimits) (*UnitJob, error) { return nil, injected }
 	spec := StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserLogonOf: main}
-	p, err := (&winLauncher{}).createWithSetup(spec, openJob, makeStdPipe, openNUL, setup)
+	p, err := (&winLauncher{}).createWithSetup(context.Background(), spec, openJob, makeStdPipe, openNUL, setup)
 	if owner, cleanup := failedProcessStart(p, err); owner != nil || !errors.Is(cleanup, err) {
 		t.Fatalf("failed launch cleanup: owner=%v error=%v", owner != nil, cleanup)
 	}
@@ -260,7 +260,7 @@ func TestLaunchOnAnotherProcessLogon(t *testing.T) {
 		t.Fatal("the launch's cleanup closed the other process's account session")
 	}
 
-	_, err = (&winLauncher{}).createWithSetup(StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserLogonOf: &winProc{}}, openJob, makeStdPipe, openNUL, setup)
+	_, err = (&winLauncher{}).createWithSetup(context.Background(), StartSpec{Argv: []string{testAbs(t)}, User: `.\alice`, UserLogonOf: &winProc{}}, openJob, makeStdPipe, openNUL, setup)
 	if !errors.As(err, &account) || len(opened) != 1 {
 		t.Fatalf("launch on a closed process's logon: %v after %d opens", err, len(opened))
 	}
