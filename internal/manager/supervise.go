@@ -523,7 +523,13 @@ func (m *Manager) stopProcessContext(ctx context.Context, proc runtime.Process, 
 	if proc == nil {
 		return nil
 	}
-	return m.awaitStop(ctx, stopKey{proc: proc}, timeout, func() error { return proc.Stop(timeout) })
+	// Stop divides its limit between ending the job, the last output and closing.
+	// ExecStop may have used a part of it.
+	limit := timeout
+	if timeout > 0 {
+		limit = max(time.Millisecond, m.remainingStopBudget(ctx, timeout))
+	}
+	return m.awaitStop(ctx, stopKey{proc: proc}, timeout, func() error { return proc.Stop(limit) })
 }
 
 func (m *Manager) awaitStop(ctx context.Context, key stopKey, timeout time.Duration, stop func() error) error {

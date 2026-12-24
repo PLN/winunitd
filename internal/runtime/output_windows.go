@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,17 +25,36 @@ type ownedOutput struct {
 	handle              windows.Handle
 	fileClosed          bool
 	temporaryProtection bool
+
+	// handedOut is set when a caller took the stream to read it. ended is closed
+	// once that reader is done: a read failed or saw the end, or it was closed.
+	handedOut atomic.Bool
+	ended     chan struct{}
+	endOnce   sync.Once
 }
 
 func newOwnedOutput(handle windows.Handle, name string) *ownedOutput {
-	return &ownedOutput{file: os.NewFile(uintptr(handle), name), handle: handle}
+	return &ownedOutput{file: os.NewFile(uintptr(handle), name), handle: handle, ended: make(chan struct{})}
 }
+
+func (o *ownedOutput) handOut() *ownedOutput {
+	if o != nil {
+		o.handedOut.Store(true)
+	}
+	return o
+}
+
+func (o *ownedOutput) end() { o.endOnce.Do(func() { close(o.ended) }) }
 
 func (o *ownedOutput) Read(data []byte) (int, error) {
 	if o == nil {
 		return 0, os.ErrClosed
 	}
-	return o.file.Read(data)
+	n, err := o.file.Read(data)
+	if err != nil {
+		o.end()
+	}
+	return n, err
 }
 
 func (o *ownedOutput) Close() error {
@@ -63,6 +83,7 @@ func (o *ownedOutput) Close() error {
 		}
 		_ = o.file.Close() // Expected native close rejection; this owner releases it below.
 		o.fileClosed = true
+		o.end()
 	}
 	if o.temporaryProtection {
 		if err := windows.SetHandleInformation(o.handle, protectHandleFromClose, 0); err != nil {

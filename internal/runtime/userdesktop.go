@@ -23,6 +23,9 @@ func (d *userDesktopLease) readReady(expected string, timeout time.Duration) err
 	reader := d.helper.Stdout()
 	go func() {
 		defer close(d.readDone)
+		// The helper writes nothing after this line. An open reader would keep
+		// Stop waiting for the end of the stream.
+		defer reader.Close()
 		buf := make([]byte, len(expected))
 		_, d.readErr = io.ReadFull(reader, buf)
 		if d.readErr == nil && string(buf) != expected {

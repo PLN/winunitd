@@ -62,6 +62,10 @@ func TestMain(m *testing.M) {
 		for {
 			time.Sleep(time.Hour)
 		}
+	case "burst":
+		_, _ = os.Stdout.Write(make([]byte, burstBytes))
+		_, _ = os.Stderr.Write(make([]byte, burstBytes))
+		os.Exit(0)
 	case "spawn":
 		pid, err := startHelperChild(false)
 		if err != nil {
