@@ -290,3 +290,62 @@ func TestStatusDropsAStartLimitOnceTheUnitStarts(t *testing.T) {
 		t.Fatal("status still shows the start limit of a unit that runs again")
 	}
 }
+
+// A previous run that ended badly is one event, after the warnings of the
+// first load. A user manager is normally ended without a close record.
+func TestFirstLoadReportsHowThePreviousRunEnded(t *testing.T) {
+	const crash = "previous run crashed: panic: boom; trace in daemon"
+	const unclosed = "previous run ended without closing (killed, power loss, or no trace could be written)"
+	for _, tc := range []struct {
+		name      string
+		codes     []string // what the previous run recorded
+		crash     string
+		userScope bool
+		want      string
+	}{
+		{name: "first run"},
+		{name: "clean", codes: []string{journal.DaemonEventOpen, journal.DaemonEventClose, journal.DaemonEventStopFailed}},
+		{name: "killed", codes: []string{journal.DaemonEventOpen, journal.DaemonEventConfigurationWarning}, want: unclosed},
+		{name: "crashed", codes: []string{journal.DaemonEventOpen}, crash: crash, want: crash},
+		{name: "user manager ended", codes: []string{journal.DaemonEventOpen}, userScope: true},
+		{name: "user manager crashed", codes: []string{journal.DaemonEventOpen}, crash: crash, userScope: true, want: crash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			before, err := journal.OpenDaemonLog(dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, code := range tc.codes {
+				before.Record(journal.DaemonEvent{Code: code})
+			}
+			if err := before.CloseContext(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			units := filepath.Join(dir, "units")
+			if err := os.MkdirAll(units, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeUnit(t, units, "typo.service", "[Service]\nExecStrat=C:\\Tools\\typo.exe\n")
+			m, err := New(Config{BaseDir: dir, Launch: &fakeLauncher{}, PreviousCrash: tc.crash, UserScope: tc.userScope})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(m.Close)
+			for range 2 {
+				if _, err := m.Reload(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []string
+			for _, ev := range machineStatus(t, m).DaemonEvents {
+				if strings.HasPrefix(ev.Reason, "previous run") {
+					got = append(got, ev.Reason)
+				}
+			}
+			if strings.Join(got, "\n") != tc.want {
+				t.Fatalf("events %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

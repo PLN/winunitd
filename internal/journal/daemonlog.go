@@ -138,6 +138,7 @@ type DaemonLog struct {
 	lastError      string
 	recent         []DaemonEventView
 	seq            uint64
+	unclosed       bool
 	shutdown       bool
 	exitErr        error
 	size           int64
@@ -193,15 +194,16 @@ func OpenDaemonLog(root string, write func([]byte) error) (*DaemonLog, error) {
 		return nil, err
 	}
 	size, _, tailErr := repairJournalTail(f)
+	recent, unclosed := readDaemonTail(f)
 	l := &DaemonLog{
 		root: root, path: path, archive: path + ".1",
-		recent: readDaemonTail(f),
-		size:   size,
-		wake:   make(chan struct{}, 1),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
-		file:   f,
-		write:  write,
+		recent: recent, unclosed: unclosed,
+		size:  size,
+		wake:  make(chan struct{}, 1),
+		stop:  make(chan struct{}),
+		done:  make(chan struct{}),
+		file:  f,
+		write: write,
 	}
 	if tailErr != nil {
 		// A full disk must not keep the daemon from starting. The writer opens
@@ -296,6 +298,10 @@ func (l *DaemonLog) Record(ev DaemonEvent) {
 	default:
 	}
 }
+
+// Unclosed reports whether the last manager that wrote to this file before it
+// was opened did not record its end.
+func (l *DaemonLog) Unclosed() bool { return l != nil && l.unclosed }
 
 // Seq is the number of the last accepted record, 0 before the first one.
 func (l *DaemonLog) Seq() uint64 {
@@ -719,13 +725,13 @@ func viewFromRecord(rec daemonRecord) DaemonEventView {
 	}
 }
 
-func readDaemonTail(f *os.File) []DaemonEventView {
+func readDaemonTail(f *os.File) (out []DaemonEventView, unclosed bool) {
 	if f == nil {
-		return nil
+		return nil, false
 	}
 	st, err := f.Stat()
 	if err != nil || st.Size() == 0 {
-		return nil
+		return nil, false
 	}
 	size := st.Size()
 	window := size
@@ -734,16 +740,15 @@ func readDaemonTail(f *os.File) []DaemonEventView {
 	}
 	buf := make([]byte, window)
 	if _, err := f.ReadAt(buf, size-window); err != nil && !errors.Is(err, io.EOF) {
-		return nil
+		return nil, false
 	}
 	if size > window {
 		if i := bytes.IndexByte(buf, '\n'); i >= 0 {
 			buf = buf[i+1:]
 		} else {
-			return nil
+			return nil, false
 		}
 	}
-	var out []DaemonEventView
 	for len(buf) > 0 {
 		line, rest, _ := bytes.Cut(buf, []byte("\n"))
 		buf = rest
@@ -754,12 +759,18 @@ func readDaemonTail(f *os.File) []DaemonEventView {
 		view, ok := decodeDaemonEvent(line)
 		if ok {
 			out = append(out, view)
+			switch view.Code {
+			case DaemonEventOpen:
+				unclosed = true
+			case DaemonEventClose:
+				unclosed = false
+			}
 		}
 	}
 	if len(out) > maxDaemonRecent {
 		out = append([]DaemonEventView(nil), out[len(out)-maxDaemonRecent:]...)
 	}
-	return out
+	return out, unclosed
 }
 
 func decodeDaemonEvent(line []byte) (DaemonEventView, bool) {

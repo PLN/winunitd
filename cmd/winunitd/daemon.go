@@ -53,7 +53,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	// The floor is evaluated before any admission: a held manager keeps its
 	// endpoints for diagnosis and repair but starts no work this lifetime.
 	hold := startupHold(baseDir, runningBuild())
-	m, err := manager.New(manager.Config{BaseDir: baseDir, Daemon: job, DaemonEventEmit: winevt.Emit, AdmissionHold: hold})
+	previousCrash, crashFileErr := journal.ArmCrashFile(baseDir)
+	m, err := manager.New(manager.Config{BaseDir: baseDir, Daemon: job, DaemonEventEmit: winevt.Emit, AdmissionHold: hold, PreviousCrash: previousCrash})
 	if err != nil {
 		closeErr := job.Close()
 		if closeErr == nil {
@@ -101,6 +102,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	defer func() { cancel(); serveErr = errors.Join(serveErr, finish(baseDir, served, m, job, host, stderr)) }()
 
 	rel, loadErr := m.Reload()
+	noteCrashFile(m, stderr, crashFileErr)
 	if loadErr != nil {
 		logf("load units: %v; control remains available for repair", loadErr)
 	}

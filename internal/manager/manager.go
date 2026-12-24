@@ -32,6 +32,7 @@ type Manager struct {
 	launch               runtime.Launcher
 	journal              *journal.Store
 	daemonLog            *journal.DaemonLog
+	previousRun          string // why the previous run ended, when it did not end well
 	reloadSeq            uint64 // the last daemon-log record before the last accepted reload
 	engine               *timers.Engine
 	mu                   sync.Mutex
@@ -187,6 +188,11 @@ func New(cfg Config) (*Manager, error) {
 		m.pathExists = pathwatch.Exists
 	}
 	m.engine = timers.NewEngine(clk, store, m.onTimerElapsed)
+	m.previousRun = cfg.PreviousCrash
+	// The system manager ends its user managers without a close record.
+	if m.previousRun == "" && !cfg.UserScope && dlog.Unclosed() {
+		m.previousRun = "previous run ended without closing (killed, power loss, or no trace could be written)"
+	}
 	dlog.Record(journal.DaemonEvent{Code: journal.DaemonEventOpen, Reason: buildReason(version.Build())})
 	return m, nil
 }

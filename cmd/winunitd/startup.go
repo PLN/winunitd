@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -39,6 +41,17 @@ func noteStartupFailure(base string, m *manager.Manager, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = log.CloseContext(ctx)
+}
+
+// noteCrashFile records why a crash of this run would leave no trace. That is
+// no reason to refuse to start.
+func noteCrashFile(m *manager.Manager, stderr io.Writer, err error) {
+	if err == nil {
+		return
+	}
+	reason := "a crash of winunitd would leave no trace: " + err.Error()
+	fmt.Fprintf(stderr, "winunitd: %s\n", reason)
+	m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventConfigurationWarning, Reason: reason})
 }
 
 const (

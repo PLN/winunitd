@@ -46,6 +46,10 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 	defer finish()
 	first := !m.loadAttempted
 	m.loadAttempted = true
+	if first && m.previousRun != "" {
+		// After the warnings of this load, which could push it out of the status.
+		defer m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventStopFailed, Reason: m.previousRun})
+	}
 	reject := func(err error) (*protocol.DaemonReloadResult, error) {
 		m.rejectConfig(err.Error())
 		return nil, protocol.ErrFailed(err.Error())
