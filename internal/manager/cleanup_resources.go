@@ -23,6 +23,11 @@ func (rt *unitRuntime) setCleanup(resource cleanupResources, pending bool) {
 
 func (rt *unitRuntime) cleanupPending() bool { return rt != nil && rt.cleanup != 0 }
 
+// restartBlocked is cleanupPending for an automatic restart. Unfinished output
+// of the previous process does not block one: each attempt waits for it again
+// before it launches anything.
+func (rt *unitRuntime) restartBlocked() bool { return rt != nil && rt.cleanup&^cleanupJournal != 0 }
+
 func (rt *unitRuntime) pendingCleanupNames() []string {
 	var names []string
 	for _, resource := range []struct {

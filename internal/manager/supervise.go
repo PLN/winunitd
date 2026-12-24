@@ -45,7 +45,7 @@ func (m *Manager) observeLaunch(name string, planned *plannedStart, recovery boo
 		observation.process = observation.record.proc
 		definition = observation.record.launchDefinition(planned, recovery)
 	}
-	inspect := !m.closed && observation.record != nil && !observation.record.cleanupPending()
+	inspect := !m.closed && observation.record != nil && !observation.record.restartBlocked()
 	m.mu.Unlock()
 	if inspect && observation.process != nil {
 		observation.alive = observation.process.Alive()
@@ -112,7 +112,11 @@ func (m *Manager) performLaunch(effect *launchEffect) launchResult {
 	// Resolve prior output before creating a replacement process. A timed-out
 	// stream remains owned; the next attempt waits for it again.
 	if err := m.waitJournalContext(effect.ctx, name, stopTimeout(u)); err != nil {
-		return reportLaunch(err).retryable()
+		result := reportLaunch(err)
+		if m.repeatable(effect) {
+			result = result.retryable()
+		}
+		return result
 	}
 	return m.launchProcess(effect)
 }
@@ -203,7 +207,11 @@ func (m *Manager) launchProcess(effect *launchEffect) launchResult {
 			m.retainLaunchFailure(effect, proc, pid)
 			m.attachMainCapture(effect, proc, inv)
 		}
-		result := reportLaunch(err, launchFault{"notification cleanup", m.closeNotify(name)}).retryable()
+		result := reportLaunch(err, launchFault{"notification cleanup", m.closeNotify(name)})
+		// A setting that Windows refuses is refused every time.
+		if core.StatusReason(result.detail) != core.ReasonConfiguration {
+			result = result.retryable()
+		}
 		result.process = proc
 		var st *runtime.ExitStatus
 		if errors.As(err, &st) {
@@ -378,14 +386,11 @@ func (m *Manager) watch(name string, proc runtime.Process) {
 	notifyErr := m.closeNotifyContext(stopCtx, name, stopTimeout(u))
 	cancelStop() // the budget is for the cleanup, not for the restart wait below
 	exit := processExitCompletion{
-		owner: effect.owner, waitErr: err, helperErr: helperErr, limitHit: limitHit,
+		owner: effect.owner, process: proc, cleanupErr: cleanupErr, waitErr: err, helperErr: helperErr, limitHit: limitHit,
 		faults: faultDetail(launchFault{"ExecStop", helperErr}, launchFault{"exit cleanup", cleanupErr}, launchFault{"notification cleanup", notifyErr}),
 	}
 	if u != nil {
 		exit.service = u.Service
-	}
-	if !m.applyProcessExitCleanup(processExitCleanup{effect: effect, err: cleanupErr, exit: exit.message(), faults: exit.faults}) {
-		return
 	}
 	// The outcome and a restart are decided while the gate is still held, so no
 	// other operation can see the unit between its exit and that decision.

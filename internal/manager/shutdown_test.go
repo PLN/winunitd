@@ -508,17 +508,25 @@ TimeoutStopSec=30s
 
 	waitHungLaunchJournal(t, m, fk, launch, "foo.service")
 	fk.Advance(30 * time.Second)
+	// The next attempt waits for the same output, and a stop still gets through.
+	waitHungLaunchJournal(t, m, fk, launch, "foo.service")
+	stopped := make(chan error, 1)
+	go func() { _, err := m.Stop("foo"); stopped <- err }()
 	waitCond(t, func() bool {
-		if launch.nstarts() != 1 {
-			return false
-		}
 		unlock, ok := m.ops.tryLock("foo.service")
-		if !ok {
-			return false
+		if ok {
+			unlock()
 		}
-		unlock()
-		return true
+		return ok
 	})
+	launch.closePipes()
+	if err := waitErr(t, stopped); err != nil {
+		t.Fatal(err)
+	}
+	assertState(t, m, "foo.service", core.Inactive)
+	if launch.nstarts() != 1 {
+		t.Fatal("launched again without the previous output")
+	}
 }
 
 func assertStopTimeout(t *testing.T, m *Manager, name string, want time.Duration) {

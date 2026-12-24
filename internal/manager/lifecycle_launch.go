@@ -147,7 +147,7 @@ func (m *Manager) admitLaunchLocked(ctx context.Context, name string, planned *p
 	if planned != nil && (planned.record != rt || planned.stopEpoch != rt.stopEpoch || (planned.origin != nil && !planned.origin.validLocked(m))) {
 		return nil, fmt.Errorf("unit %q start superseded by stop", name)
 	}
-	if rt.cleanupPending() {
+	if rt.restartBlocked() || (!recovery && rt.cleanupPending()) {
 		return nil, fmt.Errorf("unit %q termination is unconfirmed; retry stop before starting", name)
 	}
 	// Bump gen only for a real launch. A redundant Start on a live
@@ -293,6 +293,15 @@ func (m *Manager) applyPreviousCleanup(effect *launchEffect, err error) bool {
 		rt.err = "previous invocation cleanup: " + message
 	}
 	return true
+}
+
+// repeatable reports whether an automatic restart would run the same definition
+// as this attempt, which has not recorded its invocation yet.
+func (m *Manager) repeatable(effect *launchEffect) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := effect.owner.record
+	return rt.invocationUnit == nil || rt.invocationRevision == effect.revision
 }
 
 func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) {

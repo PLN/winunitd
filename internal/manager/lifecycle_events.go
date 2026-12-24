@@ -125,12 +125,14 @@ func (m *Manager) applyStopCompletion(event stopCompletion) (*protocol.UnitResul
 // processExitCompletion reports an observed exit after owned process/job
 // cleanup succeeded. It carries the captured policy, never a later reload.
 type processExitCompletion struct {
-	owner     runtimeIdentity
-	service   *unit.ServiceSpec
-	waitErr   error
-	helperErr error // counts as a failed exit for Restart=
-	limitHit  bool
-	faults    string // what went wrong after the exit, for status
+	owner      runtimeIdentity
+	process    runtime.Process // to release; nil when it already was
+	cleanupErr error           // process is not confirmed gone
+	service    *unit.ServiceSpec
+	waitErr    error
+	helperErr  error // counts as a failed exit for Restart=
+	limitHit   bool
+	faults     string // what went wrong after the exit, for status
 }
 
 // message is the main process result as status shows it.
@@ -146,7 +148,8 @@ func (e processExitCompletion) message() string {
 
 // applyProcessExit is a serialized lifecycle decision. The worker completes
 // blocking cleanup before delivery; delayed events must match the exact owner.
-// It publishes the exit and reserves the restart in one step.
+// It releases the process, publishes the exit and reserves the restart in one
+// step, so the unit never shows active without its process.
 func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecovery {
 	kind := classifyWait(errors.Join(event.waitErr, event.helperErr))
 	message := event.message()
@@ -157,6 +160,9 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 	defer m.mu.Unlock()
 	rt := m.units[event.owner.name]
 	if !event.owner.currentLocked(m) {
+		return nil
+	}
+	if event.process != nil && !m.releaseExitedProcessLocked(event, joinDetail(message, event.faults)) {
 		return nil
 	}
 	if rt.sessionEnded && !event.limitHit {
@@ -172,8 +178,6 @@ func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecover
 		// blocked. Reconcile it before the exit is published as well.
 		m.queueBoundStopsLocked(event.owner.name)
 	}
-	// A stop that is still waiting for the gate finds the exit published too:
-	// the unit never shows active without its process.
 	if rt.step(core.EventMainExited) {
 		rt.err = joinDetail(message, event.faults)
 	}
@@ -255,13 +259,6 @@ type processExitEffect struct {
 	stopEligible bool
 }
 
-type processExitCleanup struct {
-	effect *processExitEffect
-	err    error
-	exit   string // the main process result
-	faults string // what went wrong after it
-}
-
 func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *processExitEffect {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -288,15 +285,14 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 	return effect
 }
 
-func (m *Manager) applyProcessExitCleanup(event processExitCleanup) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	owner, proc := event.effect.owner, event.effect.process
-	rt := m.units[owner.name]
-	if !owner.currentLocked(m) || !rt.sameOp(owner.gen, proc) || rt.proc != proc {
+// releaseExitedProcessLocked reports whether the unit is free for its next
+// invocation. If not, it has failed with the given detail.
+func (m *Manager) releaseExitedProcessLocked(event processExitCompletion, detail string) bool {
+	rt := event.owner.record
+	if rt.proc != event.process {
 		return false
 	}
-	if event.err == nil {
+	if event.cleanupErr == nil {
 		rt.proc = nil
 		rt.setCleanup(cleanupWorkload, false)
 	}
@@ -304,9 +300,9 @@ func (m *Manager) applyProcessExitCleanup(event processExitCleanup) bool {
 		if rt.state != core.Failed {
 			rt.step(core.EventStartFailed)
 		}
-		rt.err = joinDetail(event.exit, event.faults)
+		rt.err = detail
 		if !rt.stopping {
-			m.queueBoundStopsLocked(owner.name)
+			m.queueBoundStopsLocked(event.owner.name)
 		}
 		return false
 	}
@@ -451,7 +447,7 @@ func (m *Manager) acceptRecovery(request recoveryRequest) *acceptedRecovery {
 func (m *Manager) acceptRecoveryLocked(request recoveryRequest) *acceptedRecovery {
 	owner := request.owner
 	rt := m.units[owner.name]
-	if m.closed || m.cfg.AdmissionHold != "" || !owner.currentLocked(m) || rt.stopping || rt.unavailable || rt.cleanupPending() || rt.proc != nil {
+	if m.closed || m.cfg.AdmissionHold != "" || !owner.currentLocked(m) || rt.stopping || rt.unavailable || rt.restartBlocked() || rt.proc != nil {
 		return nil
 	}
 	if rt.sub == core.SubAutoRestart && rt.restartCancel != nil && rt.restartGeneration == rt.gen {

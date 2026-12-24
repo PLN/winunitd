@@ -330,3 +330,112 @@ func TestOneshotFailedWaitIsRetried(t *testing.T) {
 		t.Fatalf("launches = %d, want 2", got)
 	}
 }
+
+// The start of a proxy can fail after Windows did start its target. A removed
+// unit must keep that target until a stop has dealt with it.
+func TestRemovedProxyKeepsTargetOfFailedStart(t *testing.T) {
+	for _, removal := range []string{"shutdown", "stop after a second reload"} {
+		t.Run(removal, func(t *testing.T) {
+			target := newFakeSCM("example-old")
+			m := managerWithSCM(t, &fakeLauncher{}, &uncertainReloadSCM{SCM: target}, map[string]string{
+				"proxy.service": "[Service]\nType=scm\nServiceName=example-old\nRestart=always\nRestartSec=60s\n"})
+			if _, err := m.Start(context.Background(), "proxy"); err == nil {
+				t.Fatal("injected failure missing")
+			}
+			if err := os.Remove(filepath.Join(m.cfg.UnitsDir(), "proxy.service")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if removal == "shutdown" {
+				err = m.Shutdown(context.Background())
+			} else if _, err = m.Reload(); err == nil {
+				_, err = m.Stop("proxy")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st, err := target.Query("example-old"); err != nil || st.State != runtime.SCMStopped {
+				t.Fatalf("target after removal and stop: %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+// refusingLauncher fails as Windows does for a setting that it does not support.
+type refusingLauncher struct{ attempts atomic.Int32 }
+
+func (l *refusingLauncher) Start(context.Context, runtime.StartSpec) (runtime.Process, error) {
+	l.attempts.Add(1)
+	return nil, errors.New("configuration: set unit job cpu rate: not supported")
+}
+
+func TestRefusedSettingIsNotRetried(t *testing.T) {
+	m := managerWith(t, &refusingLauncher{}, map[string]string{
+		"work.service": "[Service]\nExecStart=C:\\Tools\\work.exe\nCPUQuota=50%\nRestart=always\nRestartSec=60s\n"})
+	if _, err := m.Start(context.Background(), "work"); err == nil {
+		t.Fatal("injected refusal missing")
+	}
+	if st := outcomeStatus(t, m, "work"); st.ActiveState != "failed" || st.Reason != core.ReasonConfiguration {
+		t.Fatalf("after a refused setting: %+v", st)
+	}
+}
+
+// The output of the crashed process can take longer than TimeoutStopSec to
+// reach the journal. Restart=always has to continue once it did.
+func TestRestartWaitsAgainForPreviousOutput(t *testing.T) {
+	const name = "work.service"
+	l := &hangJournalLauncher{}
+	m, clock := managerWithFake(t, l, map[string]string{
+		name: "[Unit]\nStartLimitBurst=0\n[Service]\nExecStart=C:\\Tools\\work.exe\nRestart=always\nRestartSec=2s\nTimeoutStopSec=30s\n"})
+	t.Cleanup(l.closePipes)
+	if _, err := m.Start(context.Background(), name); err != nil {
+		t.Fatal(err)
+	}
+	l.dieLast(42)
+	waitCond(t, func() bool { return clock.WaitingAt(2 * time.Second) })
+	clock.Advance(2 * time.Second)
+	waitHungLaunchJournal(t, m, clock, l, name)
+	clock.Advance(30 * time.Second)
+	waitSub(t, m, name, core.SubAutoRestart)
+	if st := outcomeStatus(t, m, name); !strings.Contains(st.Error, "journal finalization") {
+		t.Fatalf("status does not say what the restart waits for: %+v", st)
+	}
+	if l.nstarts() != 1 {
+		t.Fatal("restarted before the previous output was complete")
+	}
+	l.closePipes()
+	waitCond(t, func() bool { return clock.WaitingAt(2 * time.Second) })
+	clock.Advance(2 * time.Second)
+	waitCond(t, func() bool { return l.nstarts() == 2 })
+	waitState(t, m, name, core.Active)
+}
+
+// A stop waits for output after it has let go of the unit. By then a new start
+// may have attached its own, which the stop must leave alone.
+func TestStopWaitsOnlyForItsOwnOutput(t *testing.T) {
+	const name = "work.service"
+	l := &hangJournalLauncher{}
+	m := managerWith(t, l, map[string]string{name: "[Service]\nExecStart=C:\\Tools\\work.exe\n"})
+	t.Cleanup(l.closePipes)
+	if _, err := m.Start(context.Background(), name); err != nil {
+		t.Fatal(err)
+	}
+	l.closePipes()
+	unlock := m.ops.lock(name)
+	var startErr error
+	if _, err := m.stopUnitAfterLock(context.Background(), name, sync.OnceFunc(func() {
+		unlock()
+		_, startErr = m.Start(context.Background(), name)
+	})); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	if st := outcomeStatus(t, m, name); st.ActiveState != "active" || len(st.PendingCleanup) != 0 {
+		t.Fatalf("new process after the stop: %+v", st)
+	}
+}

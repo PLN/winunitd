@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/PLN/winunitd/internal/core"
+	"github.com/PLN/winunitd/internal/unit"
 )
 
 func TestStaleCleanupEventCannotChangeReplacement(t *testing.T) {
@@ -40,7 +41,10 @@ func TestStaleCleanupEventCannotChangeReplacement(t *testing.T) {
 					if effect == nil {
 						t.Fatal("exit cleanup was not accepted")
 					}
-					deliver = func(err error) bool { return m.applyProcessExitCleanup(processExitCleanup{effect: effect, err: err}) }
+					always := &unit.ServiceSpec{Restart: unit.RestartAlways}
+					deliver = func(err error) bool {
+						return m.applyProcessExit(processExitCompletion{owner: effect.owner, process: proc, cleanupErr: err, service: always}) != nil
+					}
 				} else {
 					effect := &launchEffect{owner: owner, unit: capturedUnit, operation: context.Background(), ctx: context.Background()}
 					result := launchResult{process: proc}
