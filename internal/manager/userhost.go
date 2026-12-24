@@ -245,9 +245,7 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 	// Query current sessions first: a replacement session for the same SID
 	// must be recorded before deciding whether its existing manager is idle.
 	for _, sid := range sids {
-		if err := h.stopUser(context.Background(), sid, true); err != nil {
-			h.cfg.Logf("reconcile user manager %s: %v", sid, err)
-		}
+		h.stopIdleUser(sid)
 	}
 }
 
@@ -325,7 +323,6 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 	policy := h.admission
 	h.mu.Unlock()
 	origin := userSessionOrigin{session: sessionID, request: request, revision: revision}
-	current := func() bool { return origin.currentLocked(h) }
 	var err error
 	tok, err = h.cfg.QueryToken(sessionID)
 	if errors.Is(err, runtime.ErrNoSessionUser) {
@@ -365,7 +362,7 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 		return
 	}
 
-	accepted, err := h.acceptSessionIdentity(origin, sid)
+	accepted, err := h.acceptSessionIdentity(origin, sid, probe, work)
 	if err != nil {
 		h.cfg.Logf("%v", err)
 		return
@@ -374,7 +371,9 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 		return
 	}
 
-	if err := h.ensureRunning(sid, tok, current); err != nil {
+	// From here on the session and the policy decide, not the request: a later
+	// event for the same user must not end a start that is still wanted.
+	if err := h.ensureRunning(sid, tok, func() bool { return h.startWantedLocked(work) }); err != nil {
 		h.cfg.Logf("start user manager %s: %v", sid, err)
 		return
 	}
@@ -565,7 +564,6 @@ func (h *UserHost) startLinger(rec runtime.LingerRecord) (startErr error) {
 	}
 	now := h.cfg.Now()
 	h.mu.Lock()
-	revision := h.lingerRevision
 	current, present := h.lingerRecords[rec.SID]
 	inst := h.bySID[rec.SID]
 	delayed := inst != nil && inst.proc == nil && now.Before(inst.nextStart)
@@ -580,11 +578,14 @@ func (h *UserHost) startLinger(rec runtime.LingerRecord) (startErr error) {
 	if err != nil {
 		return err
 	}
+	h.mu.Lock()
+	work.sid, work.withdrawn = rec.SID, h.lingerRecords[rec.SID] != rec
+	h.mu.Unlock()
 	var tok *runtime.UserToken
 	defer func() { startErr = errors.Join(startErr, h.finishNativeUserWork(work, tok)) }()
 	tok, err = h.cfg.LingerToken(rec)
 	if err != nil {
-		h.recordLingerTokenFailure(rec.SID, revision, err)
+		h.recordLingerTokenFailure(work, err)
 		return err
 	}
 	if tok != nil {
@@ -592,7 +593,7 @@ func (h *UserHost) startLinger(rec runtime.LingerRecord) (startErr error) {
 			h.cfg.Logf("linger token for %s via %s", rec.SID, tok.Source)
 		}
 	}
-	return h.ensureRunning(rec.SID, tok, func() bool { return h.lingerRevision == revision && h.lingerRecords[rec.SID] == rec })
+	return h.ensureRunning(rec.SID, tok, func() bool { return h.startWantedLocked(work) })
 }
 
 // stillWanted is evaluated only while h.mu is held.
@@ -659,14 +660,7 @@ func (h *UserHost) stopUserLocked(ctx context.Context, sid string, onlyIdle bool
 	// A later logon cannot cancel cleanup that already started. Finish the
 	// retained obligation before reconciliation may create its replacement.
 	if onlyIdle && !h.closed && (inst == nil || !inst.uncertain) {
-		allow, probe := h.admission.decision(sid)
-		for _, mapped := range h.sessions {
-			if mapped == sid && (allow || probe) {
-				h.mu.Unlock()
-				return nil
-			}
-		}
-		if h.lingeringLocked(sid) {
+		if h.mayRunLocked(sid, true) {
 			h.mu.Unlock()
 			return nil
 		}

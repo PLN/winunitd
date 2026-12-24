@@ -31,6 +31,11 @@ const (
 type userNativeWork struct {
 	done  chan struct{}
 	class userWorkClass
+	// sid is the user this work starts a manager for, once that is accepted;
+	// probed is whether this admission found unit files. A withdrawn start lost
+	// the session or the linger grant it was accepted for. All under h.mu.
+	sid               string
+	probed, withdrawn bool
 	// token is set under h.mu only after the worker's first close fails.
 	token *runtime.UserToken
 }

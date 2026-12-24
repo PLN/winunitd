@@ -43,7 +43,7 @@ func (h *UserHost) acceptUserSessions(ids []uint32, epoch, revision uint64) (map
 	}
 	for id := range h.sessions {
 		if _, present := requests[id]; !present {
-			delete(h.sessions, id)
+			h.forgetSessionLocked(id)
 		}
 	}
 	for id := range h.sessionRequests {
