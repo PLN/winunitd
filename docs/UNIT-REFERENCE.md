@@ -257,7 +257,7 @@ and `%NAME%` are not substituted.
 | Unit: `Description` | Display text; empty by default |
 | Unit: `FormatVersion` | 1 (default) or 2; selects the explicit policies above |
 | Unit: `Requires`, `Wants` | Pull dependencies into the start plan; Requires propagates start failure, Wants permits failure |
-| Unit: `After`, `Before` | Ordering only; does not pull in the named unit |
+| Unit: `After`, `Before` | Ordering only; does not pull in the named unit; stops run in reverse. A cycle is an error ([configuration problems](OPERATIONS.md#configuration-problems)) |
 | Unit: `PartOf` | Reverse stop/restart participation uses the running invocation's captured membership and ordering; restart restores active/activating members with new configuration, leaving otherwise unselected idle members inactive |
 | Unit: `StartLimitIntervalSec`, `StartLimitBurst` | Defaults 10s / 5; burst 0 disables the limit; explicit start resets the budget |
 | Service: `Type` | Default simple; simple launches a process; notify waits for readiness; oneshot waits for exit; proxies described below |

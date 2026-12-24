@@ -23,16 +23,18 @@ On start (SCM or console) the daemon starts `builtin` `default.target`, which Wa
 SCM reports `Running` after the system manager and control listener are initialized.
 This means control is available; workload readiness is reported separately by unit
 status. Boot activation runs with control available, so a waiting notify unit does
-not hide status or stop. An invalid initial unit configuration leaves the service
-and control endpoint available for `verify`, `daemon-reload`, and explicit starts
-after repair. Failure to initialize the manager or listener still fails startup.
+not hide status or stop. A bad unit file does not keep the other units from
+starting: see [configuration problems](OPERATIONS.md#configuration-problems). A
+units directory that cannot be read, or more than 1024 units, starts nothing and
+leaves the service and control endpoint available for `status`, `verify`,
+`daemon-reload`, and explicit starts after repair. Failure to initialize the
+manager or listener still fails startup.
 
 The daemon creates a Job Object with `KILL_ON_JOB_CLOSE`: if `winunitd.exe` is killed, assigned children die with it. Each started unit gets its own nested Job Object (no breakaway). On `sc stop`, preshutdown, or console SIGINT, units stop in reverse After=/Before= order (`shutdown.target` as the stop root), then the daemon Job Object closes.
 
 `winctl daemon-reload` reparses units and rebuilds the graph without dropping live jobs.
 Invalid files or an ordering cycle reject the entire candidate; the previous
-accepted definitions and graph remain usable. A rejected cold load starts no
-candidate units. A valid removal retains a live unit as `LoadState=unavailable`
+accepted definitions and graph remain usable. A valid removal retains a live unit as `LoadState=unavailable`
 for status/log/stop access and suppresses future activation until its definition
 returns. Reload errors and cycle diagnostics are returned by `daemon-reload`.
 Machine and unit status report `ConfigRevision`; service status also reports
@@ -220,8 +222,9 @@ directives added since: `ExecStop`, `ExecStopArg`, `FormatVersion`,
 `RemainAfterExit`, `RestartBackoff`, `RestartMaxDelaySec`, `User`, `UserLogon`,
 `WatchdogFailureThreshold`, `WatchdogGraceSec`, `WatchdogTimeoutSec`,
 `WindowsCPUQuota` and `WindowsCPUWeight`. A unit that uses one fails there:
-reload rejects the candidate, so verify by name reports a new unit, or any unit
-after a rejected cold load, as not loaded. An already accepted unit whose file
+reload rejects the candidate, so verify by name reports a new unit as not loaded.
+Up to 0.6.2, one such file also kept every other unit from loading when the
+manager started. An already accepted unit whose file
 gained such a directive stays loaded and verifies with `ok: false`.
 
 Path verify uses the parser of the `winctl` that runs it, so use the `winctl`

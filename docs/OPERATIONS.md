@@ -170,9 +170,10 @@ directory is mode 0700 and the file is mode 0600.
 Records are one JSON object per line, version 1, with a closed set of event
 codes (`lifecycle.rejected`, `lifecycle.start-limit`, `daemon.open`,
 `daemon.close`, `daemon.startup-failed`, `daemon.stop-failed`,
-`daemon.admission-held`, `configuration.warning`). Persisted fields are only the allowlist: code, timestamp,
-unit, invocation, operation, configuration revision, load, active, and health
-state, a short reason, restart attempt, and start-limit burst/remaining.
+`daemon.admission-held`, `configuration.warning`). Persisted fields are only the
+allowlist: code, timestamp, unit, invocation, operation, configuration revision,
+load, active, and health state, a short reason, restart attempt, and start-limit
+burst/remaining.
 Unknown keys are ignored. A field that contains an environment assignment, a
 credential or store URI, a parser location, or a newline is omitted. Reasons
 longer than 160 bytes are omitted. Each encoded record is at most 1024 bytes.
@@ -207,6 +208,12 @@ then fails or runs out of time, `daemon.stop-failed` records follow it, one per
 failure and at most eight, each naming the phase or unit in its reason. They
 also appear in the Application log as event 1005. Recording takes three seconds
 at most and can itself fail, so a missing record does not prove a clean stop.
+
+`configuration.warning` names a unit with a [configuration
+problem](#configuration-problems) or a [stop order
+conflict](#stop-order-conflicts), and appears in the Application log as event
+1006. A reason the log would omit is replaced by a short one that points to
+`winctl status`, which always has the full text.
 
 An `ExecStop` launch that Windows never answers does not hold the manager. Once
 units and user managers have stopped, the manager waits five seconds more for
@@ -407,6 +414,41 @@ command. This rejection leaves the accepted graph and configuration revision
 unchanged. Enable/disable planning also allows lifecycle work to continue while
 configuration changes remain serialized.
 
+## Configuration problems
+
+When a manager starts, one bad unit file does not keep the others from starting
+(from 0.6.3; before, nothing started). The first load treats units as follows:
+
+| Problem | Result |
+| --- | --- |
+| The file does not parse or has an invalid value | Left out; `LoadState=error` |
+| `After`/`Before` form a cycle | Every unit in the cycle is left out; `LoadState=error` |
+| `Requires` or `BindsTo` names a unit that is missing, left out or itself unable to start | Loaded, not started at boot |
+| A timer or watch activates a service that is missing, left out or unable to start | Loaded, not started at boot |
+| `Wants` or `After` names such a unit | Starts normally |
+| A file that replaces a built-in target is bad | The built-in target is used |
+
+If `default.target` itself requires a missing unit, nothing is started at boot.
+
+`winctl status` then shows `State: degraded` and a `ConfigIssue` line with the
+reason for each unit; at most 128 are listed. `list-units` shows the reason in
+the description column, and `status UNIT` works for a unit that was left out and
+exits 3. Other commands for such a unit fail with the same reason. Up to 16
+units are also recorded in the daemon log and the Application log, followed by
+one record with the number of the rest.
+
+To repair, correct the file, run `winctl daemon-reload` and start the unit; it
+does not start by itself.
+
+A reload while the manager runs is different: it accepts the whole directory or
+nothing. An invalid file or a cycle rejects it, `daemon-reload` exits 1 with
+"Reload rejected. Previous configuration retained.", and `winctl status` shows
+`degraded` with a `ConfigError` line until a reload is accepted. A unit that
+requires a missing one does not reject a reload. It is loaded and listed as a
+`ConfigIssue`, so files can be added one at a time.
+
+A user manager follows the same rules for its own units.
+
 ## Explicit cancellation
 
 `winctl cancel OPERATION_ID` (`cancel-operation` RPC), from 0.3.0, uses
@@ -446,6 +488,24 @@ membership and ordering. Reloading away `PartOf`, `Requires` or `BindsTo` cannot
 remove a running invocation from its original stop scope. A restart's new launch
 phase uses the accepted replacement configuration. Stopped, fully released
 records use current definitions when planning a later operation.
+
+### Stop order conflicts
+
+Running invocations keep the ordering they started with, so after a reload that
+reverses `After` between two units, the next stop can hold both orders. Such a
+stop is not refused (up to 0.6.2 it was, and a shutdown then ran no `ExecStop` at
+all). Every unit in its scope stops, and only the waits that contradict each
+other are left out: explicit `After`/`Before` is kept before the default that
+dependents stop before what they require. Each such stop records one
+`configuration.warning` with the two units and the number of waits left out. The
+conflict ends once both units run with the new definition.
+
+A target with `After` a unit that is `PartOf` that target contradicts itself:
+the member should stop after the target and before it. The target then stops
+first, and every stop and restart records the warning. Remove the `After` to end
+that, unless the target must wait for the member at start.
+
+### Bound stop scope
 
 The complete captured scope suppresses recovery before native teardown. One
 owned worker and at most one pending intent per managed name reserve progress
