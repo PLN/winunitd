@@ -26,6 +26,8 @@ type persisted struct {
 	LastScheduled string      `json:"lastScheduled,omitempty"`
 	LastActual    string      `json:"lastActual,omitempty"`
 	LastSuccess   string      `json:"lastSuccess,omitempty"`
+	ArmedAt       string      `json:"armedAt,omitempty"`
+	Boot          *BootRecord `json:"boot,omitempty"`
 }
 
 // OpenStore creates dir if needed. An empty dir disables persistence.
@@ -110,7 +112,7 @@ func (s *Store) LoadChecked(name string) (Runtime, error) {
 	for _, field := range []struct {
 		raw string
 		dst *time.Time
-	}{{p.LastScheduled, &rt.LastScheduled}, {p.LastActual, &rt.LastActual}, {p.LastSuccess, &rt.LastSuccess}} {
+	}{{p.LastScheduled, &rt.LastScheduled}, {p.LastActual, &rt.LastActual}, {p.LastSuccess, &rt.LastSuccess}, {p.ArmedAt, &rt.ArmedAt}} {
 		raw, dst := field.raw, field.dst
 		if raw == "" {
 			continue
@@ -121,11 +123,14 @@ func (s *Store) LoadChecked(name string) (Runtime, error) {
 		}
 		*dst = stamp
 	}
+	if p.Boot != nil {
+		rt.Boot = *p.Boot
+	}
 	return rt, nil
 }
 
 // Save writes last-run times. In-memory FiredBoot/FiredStartup are not stored:
-// OnStartupSec is per winunitd instance; OnBootSec is recomputed from boot.
+// OnStartupSec is per winunitd instance; a delivered OnBootSec is in Boot.
 func (s *Store) Save(name string, rt Runtime) error {
 	if s != nil && s.save != nil {
 		return s.save(name, rt)
@@ -139,6 +144,12 @@ func (s *Store) Save(name string, rt Runtime) error {
 		LastScheduled: formatStamp(rt.LastScheduled),
 		LastActual:    formatStamp(rt.LastActual),
 		LastSuccess:   formatStamp(rt.LastSuccess),
+	}
+	if lastRun(rt).IsZero() {
+		p.ArmedAt = formatStamp(rt.ArmedAt)
+	}
+	if rt.Boot.ID != 0 {
+		p.Boot = &rt.Boot
 	}
 	if rt.Activation != (Activation{}) {
 		if err := validateActivation(rt.Activation); err != nil {

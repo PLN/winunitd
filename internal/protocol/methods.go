@@ -220,6 +220,10 @@ type TimerStatus struct {
 	StorageError        string                 `json:"storageError,omitempty"`
 	ConfigRevision      string                 `json:"configRevision,omitempty"`
 	ArmedConfigRevision string                 `json:"armedConfigRevision,omitempty"`
+	// TimerLastFailure is why the last activation of the armed timer failed. The
+	// next successful one and a stop of the timer clear it.
+	TimerLastFailure   string `json:"timerLastFailure,omitempty"`
+	TimerLastFailureAt string `json:"timerLastFailureAt,omitempty"`
 
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -401,6 +405,8 @@ type UnitStatus struct {
 	TimerScheduleState       string                 `json:"timerScheduleState,omitempty"`
 	TimerStorageError        string                 `json:"timerStorageError,omitempty"`
 	TimerActivation          *TimerActivationStatus `json:"timerActivation,omitempty"`
+	TimerLastFailure         string                 `json:"timerLastFailure,omitempty"` // as in TimerStatus
+	TimerLastFailureAt       string                 `json:"timerLastFailureAt,omitempty"`
 
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

@@ -85,6 +85,34 @@ func EventLogScopeIssues(u *Unit, userScope bool) []Issue {
 	return out
 }
 
+// TimerTargetIssues reports a timer whose unit has no file beside it. It is not
+// part of VerifyPath, which reload uses: a timer loads and arms without its
+// unit, and works as soon as that is added.
+func TimerTargetIssues(path string, u *Unit, userScope bool) []Issue {
+	if u == nil || u.Timer == nil || u.Timer.Unit == "" || BuiltinTarget(u.Timer.Unit, userScope) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), u.Timer.Unit)); err != nil {
+		return []Issue{{
+			Path:     path,
+			Severity: SeverityError,
+			Message:  "missing unit " + u.Timer.Unit,
+		}}
+	}
+	return nil
+}
+
+// BuiltinTarget reports whether a manager has this target without a unit file.
+func BuiltinTarget(name string, userScope bool) bool {
+	switch NormalizeName(name) {
+	case "default.target", "timers.target", "shutdown.target":
+		return true
+	case "graphical-session.target":
+		return userScope
+	}
+	return false
+}
+
 func companionIssues(path, name string) []Issue {
 	companion := CompanionService(name)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(path), companion)); err != nil {

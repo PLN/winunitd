@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -12,10 +13,34 @@ func (h *UserHost) RecoveryStatus() []protocol.UserRecoveryStatus {
 	return h.decisionSnapshot().recovery
 }
 
+// releaseExited releases what the launch of sid's manager still holds when that
+// manager has ended, before a new start is tried. Status then shows that it
+// waits, and a logon that fails is recorded and delays the next one.
+func (h *UserHost) releaseExited(sid string) {
+	unlock, free := h.ops.tryLock(sid)
+	if !free {
+		return
+	}
+	defer unlock()
+	h.mu.Lock()
+	inst := h.bySID[sid]
+	skip := h.closed || inst == nil || inst.proc == nil || inst.uncertain
+	h.mu.Unlock()
+	if skip || h.observeRunning(sid) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.life, time.Second)
+	defer cancel()
+	if err := h.cleanupUserInstance(ctx, sid, inst, true); err != nil {
+		h.cfg.Logf("release exited user manager %s: %v", sid, err)
+	}
+}
+
 // Linger has a known SID before native token acquisition. Retain failures in
 // the same bounded record budget, without overwriting a concurrent launch.
-func (h *UserHost) recordLingerTokenFailure(sid string, revision uint64, err error) {
+func (h *UserHost) recordLingerTokenFailure(work *userNativeWork, err error) {
 	message := waitFailMessage(err)
+	sid := work.sid
 	unlock, ok := h.ops.tryLock(sid)
 	if !ok {
 		return
@@ -24,7 +49,7 @@ func (h *UserHost) recordLingerTokenFailure(sid string, revision uint64, err err
 	now := h.cfg.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.lingerRevision != revision || !h.lingeringLocked(sid) {
+	if h.closed || work.withdrawn || !h.lingeringLocked(sid) {
 		return
 	}
 	previous := h.bySID[sid]

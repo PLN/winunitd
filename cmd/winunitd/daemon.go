@@ -88,6 +88,9 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
+		ReportStop: func(reason string) {
+			m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventStopFailed, Reason: reason})
+		},
 		// The broker launches no user managers, so none of the user units
 		// it would host starts. A user manager started directly with
 		// --user-manager is outside the floor's scope.
@@ -142,7 +145,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		logf("configuration rejected, listening on %s", protocol.DefaultPipeName)
 	}
 
-	ctrl := &manager.Control{Units: m, Users: host}
+	ctrl := &manager.Control{Units: m, Users: host, ReportStops: func(err error) { noteStopFailure(baseDir, err) }}
 	serving := make(chan serveResult, 1)
 	go func() {
 		result := serveControlEndpoints(ctx, lis, maintenanceLis, ctrl, protocol.DefaultAuthorizer(), ready)
@@ -288,20 +291,30 @@ func startUserReconciliation(ctx context.Context, host *manager.UserHost) <-chan
 // stopBudget leaves time to record a failed stop before SCM's own limit.
 const stopBudget = runtime.PreshutdownTimeout - 5*time.Second
 
-// finish stops everything within what is left of stopBudget since served ended,
+// userStopBudget is the same for a user manager, which has no host, before the
+// system manager terminates it.
+const userStopBudget = runtime.UserManagerStopLimit - 5*time.Second
+
+// finish stops everything within what is left of its budget since served ended,
 // and records what failed, also in serving. served is zero when nothing served.
 func finish(baseDir string, served serveResult, m *manager.Manager, job *runtime.DaemonJob, host *manager.UserHost, stderr io.Writer) error {
 	since := served.stopped
 	if since.IsZero() {
 		since = time.Now()
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), since.Add(stopBudget))
+	budget := stopBudget
+	if host == nil {
+		budget = userStopBudget
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), since.Add(budget))
 	defer cancel()
 	err := finishContext(ctx, m, job, host, stderr)
 	failed := err
 	if serving := served.all(); !runtime.IsCancellation(serving) {
 		failed = errors.Join(serving, err)
 	}
+	// Recorded only now: the system log closed with the system units.
+	failed = errors.Join(failed, host.TakeStopReports())
 	noteStopFailure(baseDir, failed)
 	return err
 }

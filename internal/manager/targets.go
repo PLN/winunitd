@@ -17,7 +17,8 @@ const (
 )
 
 // builtinTargets are always loaded unless a unit file of the same name
-// is present on disk. network-online.target is not shipped.
+// is present on disk. network-online.target is not shipped. winctl verify knows
+// them by unit.BuiltinTarget.
 var builtinTargets = []builtinTarget{
 	{DefaultTarget, "Default boot target"},
 	{TimersTarget, "Timer units"},

@@ -61,6 +61,35 @@ func (h *UserHost) queueIdleCleanup(sid string) {
 	}
 }
 
+// stopIdleUser stops sid's manager for a periodic pass if nothing holds that
+// user any more. A start in progress, or a stop that takes longer than a moment,
+// is left to the idle cleanup: one user must not hold up the pass. While the
+// user of a session is still being looked up, that may be this one with another
+// session; then only a failed cleanup is retried.
+func (h *UserHost) stopIdleUser(sid string) {
+	h.mu.Lock()
+	inst := h.bySID[sid]
+	undecided := h.sessionUserUnknownLocked() && inst != nil && !inst.uncertain
+	h.mu.Unlock()
+	if undecided {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.life, time.Second)
+	defer cancel()
+	unlock, free := h.ops.tryLock(sid)
+	if !free {
+		h.queueIdleCleanup(sid)
+		return
+	}
+	err := h.stopUserLocked(ctx, sid, true)
+	unlock()
+	if ctx.Err() != nil {
+		h.queueIdleCleanup(sid)
+	} else if err != nil {
+		h.cfg.Logf("reconcile user manager %s: %v", sid, err)
+	}
+}
+
 func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 	defer close(d.done)
 	defer d.cancel()
@@ -101,8 +130,9 @@ func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 			d.active++
 			h.mu.Unlock()
 			go func(sid string, r *userIdleRequest, revision uint64, unlock func()) {
-				// The native stop remains owned by stopSet and bySID if this
-				// worker's wait expires. Independent users then get capacity.
+				// The stop remains owned by stopSet and bySID, with its whole
+				// limit, if this worker's wait expires. Independent users then
+				// get capacity.
 				ctx, cancel := context.WithTimeout(d.ctx, time.Second)
 				err := h.stopUserLocked(ctx, sid, true)
 				cancel()

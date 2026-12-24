@@ -19,6 +19,9 @@ import (
 // Production has no environment or command-line endpoint override.
 var listenUserControl = protocol.ListenUserControl
 
+// Tests replace it like listenUserControl: they cannot create SYSTEM's event.
+var userStopRequested = runtime.UserStopRequested
+
 // serveUser runs this process as a per-user manager for sid (same binary,
 // not an SCM service). Units load from %LOCALAPPDATA%\winunitd\units\.
 func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serveErr error) {
@@ -56,6 +59,15 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 		noteStartupFailure(baseDir, nil, err)
 		return err
 	}
+
+	stopRequested, stopEventErr := userStopRequested()
+	go func() {
+		select {
+		case <-stopRequested:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 
 	previousCrash, crashFileErr := journal.ArmCrashFile(baseDir)
 
@@ -100,6 +112,11 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 
 	rel, loadErr := m.Reload()
 	noteCrashFile(m, stderr, crashFileErr)
+	if stopEventErr != nil {
+		reason := "winunitd cannot ask this user manager to stop and will terminate it: " + stopEventErr.Error()
+		fmt.Fprintf(stderr, "winunitd: %s\n", reason)
+		m.RecordDaemonEvent(journal.DaemonEvent{Code: journal.DaemonEventConfigurationWarning, Reason: reason})
+	}
 	if loadErr != nil {
 		fmt.Fprintf(stderr, "winunitd: load units: %v; control remains available for repair\n", loadErr)
 	}
@@ -131,7 +148,14 @@ func serveUser(ctx context.Context, sid, baseDir string, stderr io.Writer) (serv
 	}()
 	// As in the SYSTEM manager, pending readiness must not hide status/stop
 	// or prevent a boot workload from consulting its own control endpoint.
-	if loadErr == nil {
+	stopping := false
+	select {
+	case <-stopRequested: // already while this manager was starting
+		cancel()
+		stopping = true
+	default:
+	}
+	if loadErr == nil && !stopping {
 		if _, err := m.Boot(ctx); err != nil {
 			fmt.Fprintf(stderr, "winunitd: start %s: %v\n", manager.DefaultTarget, err)
 		}

@@ -138,7 +138,7 @@ func New(cfg Config) (*Manager, error) {
 			clk.Now = def.Now
 		}
 		if clk.SinceBoot == nil {
-			clk.SinceBoot = def.SinceBoot
+			clk.SinceBoot, clk.BootID = def.SinceBoot, def.BootID
 		}
 		if clk.Startup.IsZero() {
 			clk.Startup = def.Startup
@@ -537,6 +537,9 @@ func (m *Manager) ListTimers() (*protocol.ListTimersResult, error) {
 			ActiveState:    st.ActiveState,
 			Enabled:        st.Enabled,
 			Unit:           activated,
+
+			TimerLastFailure:   st.TimerLastFailure,
+			TimerLastFailureAt: st.TimerLastFailureAt,
 		})
 	}
 	m.mu.Unlock()
@@ -719,6 +722,7 @@ func (m *Manager) unitStatusLocked(name string) protocol.UnitStatus {
 		}
 		if rt.timer != nil {
 			st.ArmedConfigRevision = rt.timer.revision
+			st.TimerLastFailure, st.TimerLastFailureAt = rt.timer.failure, formatTimerStamp(rt.timer.failedAt)
 		}
 		if rt.unavailable {
 			st.LoadState = "unavailable"
@@ -945,7 +949,10 @@ func (m *Manager) executeStartOperation(ctx context.Context, name string, origin
 		// Only dependent units failed to stop. The others start again, and the
 		// operation then fails with the names.
 	}
-	_, err := tx.Execute(ctx, operationStarter{manager: m, definitions: definitions})
+	run, err := tx.Execute(ctx, operationStarter{manager: m, definitions: definitions})
+	if timer, ok := origin.(*timerOrigin); ok {
+		timer.skipped = err == nil && run.StateOf(name) == core.Inactive
+	}
 	err = errors.Join(stopErr, err)
 	message := waitFailMessage(err)
 	m.mu.Lock()
@@ -1094,11 +1101,17 @@ func (m *Manager) Verify(name string) (*protocol.VerifyResult, error) {
 	rep := unit.VerifyPath(path)
 	m.mu.Lock()
 	userScope := m.cfg.UserScope
-	var companionMissing string
+	var companionMissing, targetMissing string
 	if kind == unit.KindRegistry || kind == unit.KindEventLog || kind == unit.KindPath {
 		companion := unit.CompanionService(unitName)
 		if _, ok := m.units[companion]; !ok {
 			companionMissing = companion
+		}
+	}
+	// Reload accepts a timer without its unit, which can still be added.
+	if rep.Unit != nil && rep.Unit.Timer != nil && rep.Unit.Timer.Unit != "" {
+		if target := m.units[core.NormalizeName(rep.Unit.Timer.Unit)]; target == nil || target.unavailable {
+			targetMissing = rep.Unit.Timer.Unit
 		}
 	}
 	m.mu.Unlock()
@@ -1111,6 +1124,13 @@ func (m *Manager) Verify(name string) (*protocol.VerifyResult, error) {
 			Path:     path,
 			Severity: unit.SeverityError,
 			Message:  "missing companion " + companionMissing,
+		})
+	}
+	if targetMissing != "" {
+		rep.Issues = append(rep.Issues, unit.Issue{
+			Path:     path,
+			Severity: unit.SeverityError,
+			Message:  "missing unit " + targetMissing,
 		})
 	}
 	out := &protocol.VerifyResult{Name: unitName, OK: !rep.HasError()}
