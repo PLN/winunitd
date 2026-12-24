@@ -234,7 +234,7 @@ func TestReloadServiceTypeKeepsOwnership(t *testing.T) {
 
 func TestReloadDoesNotChangeAutomaticRecoveryDefinition(t *testing.T) {
 	launch := &fakeLauncher{}
-	old := "[Service]\nType=simple\nExecStart=C:\\Tools\\old.exe\nRestart=always\nRestartSec=5s\n"
+	old := "[Service]\nType=simple\nExecStart=C:\\Tools\\old.exe\nRestart=always\nRestartSec=7s\n"
 	m, clock := managerWithFake(t, launch, map[string]string{"worker.service": old})
 	if _, err := m.Start(context.Background(), "worker"); err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func TestReloadDoesNotChangeAutomaticRecoveryDefinition(t *testing.T) {
 	}
 	proc.die(1)
 	waitSub(t, m, "worker.service", core.SubAutoRestart)
-	advanceWait(t, clock, 5*time.Second)
+	advanceRestart(t, clock, 7*time.Second)
 	waitCond(t, func() bool { return len(launch.specs()) >= 2 })
 	if got := launch.specs()[1].Argv[0]; got != `C:\Tools\old.exe` {
 		t.Fatalf("automatic recovery launched %q", got)

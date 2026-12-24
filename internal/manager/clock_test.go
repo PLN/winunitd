@@ -121,6 +121,16 @@ func advanceArmed(t *testing.T, fk *timers.Fake, d time.Duration) {
 	fk.Advance(d)
 }
 
+// advanceRestart waits until a wait of exactly d is pending, the RestartSec= of
+// the unit, and then advances d. Give the unit a RestartSec= that no other wait
+// has: cleanup after an exit has five seconds, and advancing that wait instead
+// leaves the restart waiting forever (#44).
+func advanceRestart(t *testing.T, fk *timers.Fake, d time.Duration) {
+	t.Helper()
+	waitCond(t, func() bool { return fk.WaitingAt(d) })
+	fk.Advance(d)
+}
+
 func genOf(t *testing.T, m *Manager, name string) uint64 {
 	t.Helper()
 	m.mu.Lock()
