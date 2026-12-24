@@ -70,15 +70,19 @@ func loggedOnSessions() ([]loggedOnSession, error) {
 
 func querySessionToken(id uint32) (io.Closer, error) {
 	var tok windows.Token
-	err := windows.WTSQueryUserToken(id, &tok)
-	switch {
-	case err == nil:
-		return winToken(tok), nil
-	case errors.Is(err, windows.ERROR_NO_TOKEN), errors.Is(err, windows.ERROR_FILE_NOT_FOUND), errors.Is(err, windows.ERROR_CTX_WINSTATION_NOT_FOUND):
-		return nil, errNoSessionUser
-	default:
-		return nil, err
+	if err := windows.WTSQueryUserToken(id, &tok); err != nil {
+		return nil, sessionTokenError(err)
 	}
+	return winToken(tok), nil
+}
+
+// sessionTokenError tells a session without a signed-in user, such as the
+// sign-in screen, or one that has gone, from a failure of WTSQueryUserToken.
+func sessionTokenError(err error) error {
+	if errors.Is(err, windows.ERROR_NO_TOKEN) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_CTX_WINSTATION_NOT_FOUND) {
+		return ErrNoSessionUser
+	}
+	return err
 }
 
 func handleOf(c io.Closer) windows.Token {

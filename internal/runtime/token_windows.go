@@ -19,11 +19,12 @@ func (t winToken) Close() error {
 }
 
 // QueryUserToken calls WTSQueryUserToken for sessionID. There is no
-// fallback if the call fails.
+// fallback if the call fails. The error is ErrNoSessionUser as well when nobody
+// is signed in there.
 func QueryUserToken(sessionID uint32) (*UserToken, error) {
 	var tok windows.Token
 	if err := windows.WTSQueryUserToken(sessionID, &tok); err != nil {
-		return nil, failClosed(sessionID, err)
+		return nil, failClosed(sessionID, sessionTokenError(err))
 	}
 	info, err := userInfoFromToken(tok)
 	owner := &UserToken{Info: info, SessionID: sessionID, native: winToken(tok)}

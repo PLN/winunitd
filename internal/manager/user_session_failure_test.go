@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -109,6 +110,15 @@ func TestSessionFailureStagesAndNoUnitRecovery(t *testing.T) {
 				t.Fatal("successful no-unit observation retained an error or admitted a manager")
 			}
 		})
+	}
+}
+
+// The sign-in screen is a session too, on every machine nobody has signed in to.
+func TestSessionWithoutAUserIsNoFailure(t *testing.T) {
+	h, starts, _ := testUserHost(t, nil, map[uint32]error{1: fmt.Errorf("%w: session 1: %w", runtime.ErrNoUserToken, runtime.ErrNoSessionUser)})
+	h.Logon(1)
+	if s := h.decisionSnapshot(); len(s.sessionFailures) != 0 || starts.Load() != 0 {
+		t.Fatalf("failures %+v, starts %d", s.sessionFailures, starts.Load())
 	}
 }
 
