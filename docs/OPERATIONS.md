@@ -170,7 +170,7 @@ directory is mode 0700 and the file is mode 0600.
 Records are one JSON object per line, version 1, with a closed set of event
 codes (`lifecycle.rejected`, `lifecycle.start-limit`, `daemon.open`,
 `daemon.close`, `daemon.startup-failed`, `daemon.stop-failed`,
-`daemon.admission-held`). Persisted fields are only the allowlist: code, timestamp,
+`daemon.admission-held`, `configuration.warning`). Persisted fields are only the allowlist: code, timestamp,
 unit, invocation, operation, configuration revision, load, active, and health
 state, a short reason, restart attempt, and start-limit burst/remaining.
 Unknown keys are ignored. A field that contains an environment assignment, a
