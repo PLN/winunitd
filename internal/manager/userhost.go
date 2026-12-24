@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,7 +221,10 @@ func (h *UserHost) scheduleReconcile() {
 }
 
 func (h *UserHost) reconcileAccepted(work *userNativeWork) {
-	defer h.finishNativeUserWork(work, nil)
+	// The place is held only up to the enumeration. A lookup that hangs keeps
+	// its own place, and the next pass goes on beside it.
+	release := sync.OnceFunc(func() { _ = h.finishNativeUserWork(work, nil) })
+	defer release()
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), time.Second)
 	if err := h.cleanupNativeUserWork(cleanupCtx, false); err != nil {
 		h.cfg.Logf("retry user token cleanup: %v", err)
@@ -230,6 +235,12 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 		h.mu.Unlock()
 		return
 	}
+	tracked := slices.Collect(maps.Keys(h.bySID))
+	h.mu.Unlock()
+	for _, sid := range tracked {
+		h.releaseExited(sid)
+	}
+	h.mu.Lock()
 	epoch, revision := h.nextSessionRequest, h.admissionRevision
 	h.mu.Unlock()
 	ids, err := h.cfg.Sessions()
@@ -241,6 +252,7 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 		return
 	}
 	requests, sids := h.acceptUserSessions(ids, epoch, revision)
+	release()
 	h.dispatchReconcileRequests(requests)
 	// Query current sessions first: a replacement session for the same SID
 	// must be recorded before deciding whether its existing manager is idle.
@@ -260,19 +272,27 @@ func (h *UserHost) StartLingering() {
 	if err != nil {
 		return
 	}
-	defer h.finishNativeUserWork(work, nil)
 	recs, err := h.refreshLingerRecords()
+	_ = h.finishNativeUserWork(work, nil)
 	if err != nil {
 		h.cfg.Logf("list linger records: %v", err)
 	}
-	for _, rec := range recs {
-		if h.observeRunning(rec.SID) {
-			continue
-		}
-		if err := h.startLinger(rec); err != nil {
-			h.cfg.Logf("start lingering user manager %s: %v", rec.SID, err)
-		}
-	}
+	// Side by side: a logon that hangs, for example without a domain
+	// controller, holds up neither the other users nor the next pass.
+	due := slices.DeleteFunc(recs, func(rec runtime.LingerRecord) bool {
+		h.mu.Lock()
+		starting := h.startingLocked(rec.SID)
+		h.mu.Unlock()
+		return starting || h.observeRunning(rec.SID)
+	})
+	h.dispatchNativeUserWork(len(due), func(i int, work *userNativeWork, done func()) {
+		go func() {
+			defer done()
+			if err := h.startLingerAccepted(due[i], work); err != nil {
+				h.cfg.Logf("start lingering user manager %s: %v", due[i].SID, err)
+			}
+		}()
+	})
 }
 
 // Logon starts a user manager for the session's SID if none is running.
@@ -558,15 +578,30 @@ func (h *UserHost) resolve(user string) (runtime.LingerRecord, error) {
 	return rec, nil
 }
 
-func (h *UserHost) startLinger(rec runtime.LingerRecord) (startErr error) {
+func (h *UserHost) startLinger(rec runtime.LingerRecord) error {
+	work, err := h.acceptNativeUserWork()
+	if err != nil {
+		return err
+	}
+	return h.startLingerAccepted(rec, work)
+}
+
+func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativeWork) (startErr error) {
+	var tok *runtime.UserToken
+	defer func() { startErr = errors.Join(startErr, h.finishNativeUserWork(work, tok)) }()
 	if h.cfg.LingerToken == nil {
 		return runtime.ErrNoLingerToken
 	}
+	h.releaseExited(rec.SID)
 	now := h.cfg.Now()
 	h.mu.Lock()
 	current, present := h.lingerRecords[rec.SID]
 	inst := h.bySID[rec.SID]
 	delayed := inst != nil && inst.proc == nil && now.Before(inst.nextStart)
+	starting := h.startingLocked(rec.SID)
+	if !starting {
+		work.sid = rec.SID
+	}
 	h.mu.Unlock()
 	if !present || current != rec {
 		return fmt.Errorf("linger record is no longer current")
@@ -574,15 +609,10 @@ func (h *UserHost) startLinger(rec runtime.LingerRecord) (startErr error) {
 	if delayed {
 		return fmt.Errorf("user manager recovery is delayed")
 	}
-	work, err := h.acceptNativeUserWork()
-	if err != nil {
-		return err
+	if starting {
+		return fmt.Errorf("another start of this user manager is in progress")
 	}
-	h.mu.Lock()
-	work.sid, work.withdrawn = rec.SID, h.lingerRecords[rec.SID] != rec
-	h.mu.Unlock()
-	var tok *runtime.UserToken
-	defer func() { startErr = errors.Join(startErr, h.finishNativeUserWork(work, tok)) }()
+	var err error
 	tok, err = h.cfg.LingerToken(rec)
 	if err != nil {
 		h.recordLingerTokenFailure(work, err)

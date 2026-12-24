@@ -33,8 +33,15 @@ func (h *UserHost) acceptUserSessions(ids []uint32, epoch, revision uint64) (map
 	}
 	h.nextSessionRequest++ // even an empty snapshot supersedes older enumerations
 	requests := make(map[uint32]uint64, len(ids))
+	present := make(map[uint32]bool, len(ids))
 	for _, id := range ids {
-		if _, duplicate := requests[id]; duplicate {
+		if present[id] {
+			continue
+		}
+		present[id] = true
+		// A lookup or start in progress goes on, however long it hangs. Asking
+		// again would only take another of the few places.
+		if _, asked := h.sessionRequests[id]; asked || h.startingLocked(h.sessions[id]) {
 			continue
 		}
 		h.nextSessionRequest++
@@ -42,21 +49,21 @@ func (h *UserHost) acceptUserSessions(ids []uint32, epoch, revision uint64) (map
 		h.sessionRequests[id] = h.nextSessionRequest
 	}
 	for id := range h.sessions {
-		if _, present := requests[id]; !present {
+		if !present[id] {
 			h.forgetSessionLocked(id)
 		}
 	}
 	for id := range h.sessionRequests {
-		if _, present := requests[id]; !present {
+		if !present[id] {
 			delete(h.sessionRequests, id)
 		}
 	}
 	for id := range h.sessionObservations {
-		if _, present := requests[id]; !present {
+		if !present[id] {
 			delete(h.sessionObservations, id)
 		}
 	}
-	for id := range requests {
+	for id := range present {
 		if _, known := h.sessionObservations[id]; !known {
 			h.sessionObservations[id] = userSessionObservation{}
 		}

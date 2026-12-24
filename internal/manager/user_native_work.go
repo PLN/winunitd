@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
@@ -48,6 +49,53 @@ func (h *UserHost) acceptNativeUserWork() (*userNativeWork, error) {
 
 func (h *UserHost) acceptNativeUserWorkLocked() (*userNativeWork, error) {
 	return h.acceptUserWorkClassLocked(userWorkAdmission)
+}
+
+// startingLocked reports whether a start for sid is in flight. One that only
+// still has to close its token is over. Caller holds h.mu.
+func (h *UserHost) startingLocked(sid string) bool {
+	for w := range h.nativeWork {
+		if sid != "" && w.sid == sid && w.token == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchNativeUserWork starts count workers, as many at a time as there are
+// free places, and waits for them; a place that comes free is used at once. It
+// returns how many it started: without a place and without a worker of its own
+// to wait for, the rest is left to a later pass. start must not block and calls
+// done at the end of its worker.
+func (h *UserHost) dispatchNativeUserWork(count int, start func(i int, work *userNativeWork, done func())) int {
+	ended := make(chan struct{}, maxNativeUserWork)
+	next, active := 0, 0
+	for next < count || active > 0 {
+		for next < count && active < maxNativeUserWork {
+			work, err := h.acceptNativeUserWork()
+			if err != nil {
+				break
+			}
+			start(next, work, func() { ended <- struct{}{} })
+			next++
+			active++
+		}
+		if active == 0 {
+			break
+		}
+		var retry <-chan time.Time // somebody else's worker may free a place
+		if next < count {
+			retry = time.After(100 * time.Millisecond)
+		}
+		select {
+		case <-ended:
+			active--
+		case <-retry:
+		case <-h.life.Done(): // the shutdown waits for the work itself
+			return next
+		}
+	}
+	return next
 }
 
 func (h *UserHost) acceptUserWorkClass(class userWorkClass) (*userNativeWork, error) {
