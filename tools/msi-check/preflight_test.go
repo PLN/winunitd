@@ -557,6 +557,7 @@ func mutableDirReparse(root string) error {
 func packagePayloadPaths() []string {
 	return []string{
 		"pkg/winunitd/bin/winunitd.exe",
+		"pkg/winunitd/bin/winunitd-helper.exe",
 		"pkg/winunitd/bin/winctl.exe",
 		"pkg/winunitd/bin/winunit-notify.exe",
 		"pkg/winunitd/doc/LICENSE",

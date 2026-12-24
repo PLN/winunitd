@@ -61,6 +61,9 @@
 						     helper already stopped the service for 180 seconds. -->
 						<ServiceControl Id="ControlDaemon" Name="winunitd" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
 					</Component>
+					<Component Id="HelperExe" Guid="ED3CEE55-2B41-4E25-A450-FCDE070AA595">
+						<File Id="HelperExeFile" Source="$(Payload)\winunitd-helper.exe" KeyPath="yes" />
+					</Component>
 					<Component Id="WinctlExe" Guid="2704F5FB-2312-415C-AA67-0B9AC0A27EA6">
 						<File Id="WinctlExeFile" Source="$(Payload)\winctl.exe" KeyPath="yes" />
 					</Component>
@@ -158,6 +161,7 @@
 		<Feature Id="Main" Level="1" AllowAbsent="no">
 			<ComponentRef Id="InstallDir" />
 			<ComponentRef Id="WinunitdExe" />
+			<ComponentRef Id="HelperExe" />
 			<ComponentRef Id="WinctlExe" />
 			<ComponentRef Id="NotifyExe" />
 			<ComponentRef Id="EventSource" />

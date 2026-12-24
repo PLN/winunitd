@@ -50,19 +50,23 @@ func validateHeadlessLaunch(tok windows.Token, spec UserManagerSpec) error {
 }
 
 func startHeadlessUserManager(tok windows.Token, spec UserManagerSpec) (UserManagerProc, error) {
-	proc, _, err := startHeadlessProcess(tok, spec, append([]string{spec.Exe}, UserManagerArgs(spec.SID, spec.ExtraArgs)...))
+	helperExe, err := findHelper()
+	if err != nil {
+		return nil, err
+	}
+	proc, _, err := startHeadlessProcess(tok, spec, helperExe, append([]string{spec.Exe}, UserManagerArgs(spec.SID, spec.ExtraArgs)...))
 	return proc, err
 }
 
 // startHeadlessProcess launches argv as the token's user in session zero, with
 // a Windows-owned profile, on a private desktop that the returned process owns
 // until it is killed. The desktop path lets later processes of that user share
-// the desktop while this one runs.
-func startHeadlessProcess(tok windows.Token, spec UserManagerSpec, argv []string) (UserManagerProc, string, error) {
+// the desktop while this one runs. helperExe is the program that creates it.
+func startHeadlessProcess(tok windows.Token, spec UserManagerSpec, helperExe string, argv []string) (UserManagerProc, string, error) {
 	if err := validateHeadlessLaunch(tok, spec); err != nil {
 		return nil, "", err
 	}
-	lease, desktop, err := startUserDesktop(spec)
+	lease, desktop, err := startUserDesktop(spec, helperExe)
 	if lease == nil {
 		return nil, "", err
 	}

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"time"
 
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
@@ -82,23 +81,6 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == runtime.UserDesktopHelperFlag {
-		if len(args) != 3 {
-			fmt.Fprintln(stderr, "winunitd: invalid desktop helper arguments")
-			return 2
-		}
-		if err := runtime.ServeUserDesktopHelper(args[1], args[2], stdout); err != nil {
-			fmt.Fprintf(stderr, "winunitd: desktop helper: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	if len(args) == 1 && args[0] == runtime.ProfileKeeperFlag {
-		// Holds a User= unit's profile; the manager ends it through its job.
-		for {
-			time.Sleep(time.Hour)
-		}
-	}
 	if len(args) > 0 && args[0] == "floor" {
 		return runFloor(args[1:], stdout, stderr, floorEnv{build: runningBuild(), stopped: systemStopped})
 	}

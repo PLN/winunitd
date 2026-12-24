@@ -57,13 +57,17 @@ runs on that same session (below). Opening one works as follows:
 1. Log the account on by trusted S4U, or with `UserLogon=session-or-s4u` take
    a signed-in session's token first ([session logon](#session-logon)), and
    check that the token's user is the resolved SID.
-2. Start a profile keeper, `winunitd.exe --profile-keeper`, with that token,
-   through the headless path the user host already uses. It runs suspended
+2. Start a profile keeper, `winunitd-helper.exe --profile-keeper`, with that
+   token, through the headless path the user host already uses. It runs suspended
    until it is placed in its own kill-on-close job.
    `CreateProcessWithTokenW` with `LOGON_WITH_PROFILE` loads the profile, or
    creates it, before it returns, and Windows holds the profile while the
    keeper runs. The keeper runs on a private window station and desktop that
-   admit only SYSTEM and the account.
+   admit only SYSTEM and the account, which a second `winunitd-helper.exe`,
+   running as SYSTEM, creates and holds. The program is separate from
+   `winunitd.exe` to keep these two processes per unit small. The manager runs
+   the one in its own directory; without it the start fails with an account
+   error that names the file.
 3. Build the environment from `CreateEnvironmentBlock` for the token, now that
    the profile is loaded. Set the known-folder variables as for user managers
    and remove `HOMEDRIVE` and `HOMEPATH`. Apply the unit's `Environment=`,

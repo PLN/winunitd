@@ -91,6 +91,7 @@ The project is written in Go and licensed under [MIT](LICENSE). The binaries are
 | Binary | Purpose |
 | --- | --- |
 | `winunitd.exe` | Loads units and supervises processes |
+| `winunitd-helper.exe` | Holds the profile and desktop of `User=` units and headless user managers; started by `winunitd.exe` only |
 | `winctl.exe` | Controls the manager and reads status/logs |
 | `winunit-notify.exe` | Reports readiness, status, and watchdog heartbeats |
 
