@@ -5,6 +5,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	goruntime "runtime"
 	"strings"
@@ -17,9 +18,12 @@ import (
 )
 
 const (
-	schedSTaskAlreadyRunning = 0x0004131D
-	schedETaskNotRunning     = 0x8004130B
-	rpcEChangedMode          = 0x80010106
+	schedSTaskRunning    = 0x00041301
+	schedSTaskHasNotRun  = 0x00041303
+	schedSTaskQueued     = 0x00041325
+	schedETaskNotRunning = 0x8004130B
+	schedEAlreadyRunning = 0x8004131F
+	rpcEChangedMode      = 0x80010106
 
 	taskCreateOrUpdate        = 6
 	taskLogonInteractiveToken = 3
@@ -49,123 +53,228 @@ var (
 	procSysFreeString    = modOleAut32.NewProc("SysFreeString")
 )
 
-type winTasks struct{}
+// taskObject is one registered task, usable only on the COM thread.
+type taskObject interface {
+	status() (TaskStatus, error)
+	lastRun() (taskRun, error)
+	Run() error
+	Stop() error
+}
+
+// winTasks calls Task Scheduler in short calls on one COM thread. Waiting
+// happens between them, so that task units take turns.
+type winTasks struct {
+	open func(ctx context.Context, name string, fn func(taskObject) error) error
+}
 
 // DefaultTaskScheduler connects to the local Task Scheduler for
 // Type=scheduled-task orchestration. It never creates, changes, deletes,
 // enables, or disables task definitions.
 func DefaultTaskScheduler() TaskScheduler {
-	return winTasks{}
+	return winTasks{open: withRegisteredTask}
 }
 
-func (winTasks) Start(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error) {
-	return withRegisteredTask(name, func(task *iRegisteredTask) (TaskStatus, error) {
-		st, err := queryRegisteredTask(task)
-		if err != nil {
-			return TaskStatus{}, err
+// taskRun is what Windows shows of a task's last run. Its start is in whole
+// seconds of local time, which taskWallClock gives for the present.
+type taskRun struct {
+	at     time.Time
+	result uint32
+}
+
+func (r taskRun) String() string {
+	if r.result == schedSTaskHasNotRun {
+		return "it has never run"
+	}
+	return fmt.Sprintf("last run %s, result 0x%08X", r.at.Format(time.DateTime), r.result)
+}
+
+// ended reports whether the run has a result, and not merely a state.
+func (r taskRun) ended() bool {
+	return r.result != schedSTaskRunning && r.result != schedSTaskQueued && r.result != schedSTaskHasNotRun
+}
+
+// refusal is why Windows could not run the program, or nil. The program's own
+// exit code stands in the same place, but is not a COM or Win32 error.
+func (r taskRun) refusal() error {
+	if facility := r.result >> 16; facility == 0x8004 || facility == 0x8007 {
+		return windows.Errno(r.result)
+	}
+	return nil
+}
+
+func taskWallClock(t time.Time) time.Time {
+	t = t.Local()
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+}
+
+// Start returns a running task, or an inactive one with its LastResult when the
+// run has already ended.
+func (w winTasks) Start(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error) {
+	ctx, cancel := taskDeadline(ctx, timeout)
+	defer cancel()
+	var st TaskStatus
+	var before, last taskRun
+	var asked time.Time
+	err := w.open(ctx, name, func(task taskObject) error {
+		var err error
+		if st, err = task.status(); err != nil || st.ActiveState() == "active" {
+			return err
 		}
-		if st.ActiveState() == "active" {
+		if before, err = task.lastRun(); err != nil {
+			return fmt.Errorf("read the last run of %s: %w", name, err)
+		}
+		last = before
+		// Opening the task can have taken the rest of the time.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		asked = taskWallClock(time.Now())
+		if st.State == TaskQueued {
+			return nil // it is about to run without another request
+		}
+		if err := task.Run(); err != nil && !isCOMCode(err, schedEAlreadyRunning) {
+			if now, qerr := task.status(); qerr == nil {
+				if st = now; st.ActiveState() == "active" {
+					return nil
+				}
+			}
+			return fmt.Errorf("Run %s: %w", name, err)
+		}
+		return nil
+	})
+	if err != nil || st.ActiveState() == "active" {
+		return st, err
+	}
+	for first := true; ; first = false {
+		err := w.open(ctx, name, func(task taskObject) error {
+			var err error
+			if st, err = task.status(); err == nil {
+				last, err = task.lastRun()
+			}
+			return err
+		})
+		switch {
+		case ctx.Err() != nil && err != nil:
+			return st, unseenTaskRun(name, st, last, err)
+		case err != nil:
+			return st, &TaskAcceptedError{fmt.Errorf("query task %s: %w", name, err)}
+		}
+		switch st.ActiveState() {
+		case "active":
 			return st, nil
-		}
-		if err := task.Run(); err != nil && !isTaskAlreadyRunning(err) {
-			st, qerr := queryRegisteredTask(task)
-			if qerr == nil && st.ActiveState() == "active" {
+		case "failed":
+			return st, &TaskAcceptedError{fmt.Errorf("task %s entered unknown state while starting", name)}
+		case "inactive":
+			// Right after the request Windows may still show the run before it. A
+			// second run within one second leaves the time as it was.
+			if !first && last.ended() && (!last.at.Equal(before.at) || last.at.Equal(asked)) {
+				if err := last.refusal(); err != nil {
+					return st, &TaskAcceptedError{fmt.Errorf("Windows could not run task %s: %w (0x%08X)", name, err, last.result)}
+				}
+				st.LastResult = last.result
 				return st, nil
 			}
-			return st, fmt.Errorf("Run %s: %w", name, err)
 		}
-		return waitTask(ctx, task, name, true, timeout)
-	})
+		if !taskPause(ctx) {
+			return st, unseenTaskRun(name, st, last, ctx.Err())
+		}
+	}
 }
 
-func (winTasks) Stop(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error) {
-	return withRegisteredTask(name, func(task *iRegisteredTask) (TaskStatus, error) {
-		st, err := queryRegisteredTask(task)
-		if err != nil {
-			return TaskStatus{}, err
+func unseenTaskRun(name string, st TaskStatus, last taskRun, err error) error {
+	return &TaskAcceptedError{fmt.Errorf("task %s accepted the run but was not seen running (%s; %s): %w", name, st.State, last, err)}
+}
+
+func (w winTasks) Stop(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error) {
+	ctx, cancel := taskDeadline(ctx, timeout)
+	defer cancel()
+	var st TaskStatus
+	stopped := func() bool { return st.ActiveState() != "active" && st.State != TaskQueued }
+	err := w.open(ctx, name, func(task taskObject) error {
+		var err error
+		if st, err = task.status(); err != nil || stopped() {
+			return err
 		}
-		if st.ActiveState() != "active" && st.State != TaskQueued {
-			return st, nil
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if err := task.Stop(); err != nil && !isTaskAlreadyStopped(err) {
-			st, qerr := queryRegisteredTask(task)
-			if qerr == nil && st.ActiveState() != "active" && st.State != TaskQueued {
-				return st, nil
+		if err := task.Stop(); err != nil && !isCOMCode(err, schedETaskNotRunning) {
+			if now, qerr := task.status(); qerr == nil {
+				if st = now; stopped() {
+					return nil
+				}
 			}
-			return st, fmt.Errorf("Stop %s: %w", name, err)
+			return fmt.Errorf("Stop %s: %w", name, err)
 		}
-		return waitTask(ctx, task, name, false, timeout)
+		st, err = task.status()
+		return err
 	})
+	for err == nil && !stopped() {
+		if !taskPause(ctx) {
+			return st, fmt.Errorf("timeout waiting for %s to become inactive: %w", name, ctx.Err())
+		}
+		err = w.open(ctx, name, func(task taskObject) error {
+			var err error
+			if st, err = task.status(); err != nil {
+				return fmt.Errorf("query task %s: %w", name, err)
+			}
+			return nil
+		})
+	}
+	return st, err
 }
 
-func (winTasks) Query(name string) (TaskStatus, error) {
-	return withRegisteredTask(name, queryRegisteredTask)
+func (w winTasks) Query(name string) (TaskStatus, error) {
+	ctx, cancel := taskDeadline(context.Background(), taskQueryTimeout)
+	defer cancel()
+	var st TaskStatus
+	err := w.open(ctx, name, func(task taskObject) error {
+		var err error
+		st, err = task.status()
+		return err
+	})
+	return st, err
 }
 
-func waitTask(ctx context.Context, task *iRegisteredTask, name string, starting bool, timeout time.Duration) (TaskStatus, error) {
+// taskDeadline bounds a request from its entry: the wait for its turn as well as
+// the polling.
+func taskDeadline(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	timeout = taskWaitTimeout(timeout)
-	deadline := time.Now().Add(timeout)
-	want := "active"
-	if !starting {
-		want = "inactive"
-	}
-	for {
-		st, err := queryRegisteredTask(task)
-		if err != nil {
-			return TaskStatus{}, fmt.Errorf("query task %s: %w", name, err)
-		}
-		got := st.ActiveState()
-		if starting && got == "active" {
-			return st, nil
-		}
-		if !starting && got != "active" && st.State != TaskQueued {
-			return st, nil
-		}
-		if starting && got == "failed" {
-			return st, fmt.Errorf("task %s entered unknown state while starting", name)
-		}
-		if err := ctx.Err(); err != nil {
-			return st, fmt.Errorf("timeout waiting for %s to become %s: %w", name, want, err)
-		}
-		if time.Now().After(deadline) {
-			return st, fmt.Errorf("timeout waiting for %s to become %s", name, want)
-		}
-		sleep := defaultTaskPoll
-		if rem := time.Until(deadline); rem > 0 && rem < sleep {
-			sleep = rem
-		}
-		timer := time.NewTimer(sleep)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return st, fmt.Errorf("timeout waiting for %s to become %s: %w", name, want, ctx.Err())
-		case <-timer.C:
-		}
+	return context.WithTimeout(ctx, taskWaitTimeout(timeout))
+}
+
+// taskPause waits until the next look and reports whether there is time for one.
+func taskPause(ctx context.Context) bool {
+	timer := time.NewTimer(defaultTaskPoll)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
-func queryRegisteredTask(task *iRegisteredTask) (TaskStatus, error) {
-	state, err := task.State()
+func (t *iRegisteredTask) status() (TaskStatus, error) {
+	state, err := t.State()
 	if err != nil {
 		return TaskStatus{}, err
 	}
-	n, pid, err := task.runningInstances()
+	n, pid, err := t.runningInstances()
 	if err != nil {
 		return TaskStatus{State: state}, err
 	}
 	return TaskStatus{State: state, Instances: n, PID: pid}, nil
 }
 
-func withRegisteredTask(name string, fn func(*iRegisteredTask) (TaskStatus, error)) (TaskStatus, error) {
+func withRegisteredTask(ctx context.Context, name string, fn func(taskObject) error) error {
 	path := taskGetPath(name)
 	if path == "" {
-		return TaskStatus{}, fmt.Errorf("TaskName is empty")
+		return fmt.Errorf("TaskName is empty")
 	}
-	var out TaskStatus
-	err := withTaskService(func(svc *iTaskService) error {
+	return withTaskService(ctx, func(svc *iTaskService) error {
 		folder, err := svc.GetFolder(`\`)
 		if err != nil {
 			return fmt.Errorf("open task folder: %w", err)
@@ -176,10 +285,8 @@ func withRegisteredTask(name string, fn func(*iRegisteredTask) (TaskStatus, erro
 			return fmt.Errorf("open task %s: %w", name, err)
 		}
 		defer task.Release()
-		out, err = fn(task)
-		return err
+		return fn(task)
 	})
-	return out, err
 }
 
 func taskGetPath(name string) string {
@@ -218,21 +325,39 @@ func startTaskCOM() {
 	})
 }
 
-func withTaskService(fn func(*iTaskService) error) error {
+func withTaskService(ctx context.Context, fn func(*iTaskService) error) error {
+	return onTaskThread(ctx, func() error { return invokeTaskService(fn) })
+}
+
+// onTaskThread runs fn unless ctx ends before its turn. Once fn has begun its
+// outcome is waited for: a request that Windows may have taken is not given up.
+func onTaskThread(ctx context.Context, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	startTaskCOM()
 	if taskCOMErr != nil {
 		return taskCOMErr
 	}
 	done := make(chan error, 1)
-	taskCOMWork <- func() {
+	work := func() {
 		defer func() {
 			if rec := recover(); rec != nil {
 				done <- fmt.Errorf("task COM panic: %v", rec)
 			}
 		}()
-		done <- invokeTaskService(fn)
+		if err := ctx.Err(); err != nil {
+			done <- err
+			return
+		}
+		done <- fn()
 	}
-	return <-done
+	select {
+	case taskCOMWork <- work:
+		return <-done
+	case <-ctx.Done():
+		return fmt.Errorf("Task Scheduler is busy: %w", ctx.Err())
+	}
 }
 
 func invokeTaskService(fn func(*iTaskService) error) error {
@@ -259,14 +384,6 @@ func invokeTaskService(fn func(*iTaskService) error) error {
 	return fn(svc)
 }
 
-func isTaskAlreadyRunning(err error) bool {
-	return isCOMCode(err, schedSTaskAlreadyRunning)
-}
-
-func isTaskAlreadyStopped(err error) bool {
-	return isCOMCode(err, schedETaskNotRunning)
-}
-
 func isCOMCode(err error, code uint32) bool {
 	if err == nil {
 		return false
@@ -281,25 +398,24 @@ func isCOMCode(err error, code uint32) bool {
 }
 
 func comError(hr uintptr) error {
-	if hr == 0 {
-		return nil
-	}
 	if hr&0x80000000 == 0 {
-		if uint32(hr) == schedSTaskAlreadyRunning {
-			return windows.Errno(hr)
-		}
 		return nil
 	}
 	return windows.Errno(hr)
 }
 
+// oleVariant has the size of a VARIANT, whose union is two pointers wide: a
+// callee that takes one by value reads all of it.
 type oleVariant struct {
 	VT        uint16
 	reserved1 uint16
 	reserved2 uint16
 	reserved3 uint16
 	Val       uint64
+	_         uint64
 }
+
+var _ [24]byte = [unsafe.Sizeof(oleVariant{})]byte{}
 
 type bstr uintptr
 
@@ -370,20 +486,20 @@ type iTaskFolderVtbl struct {
 type iRegisteredTask struct{ vtbl *iRegisteredTaskVtbl }
 type iRegisteredTaskVtbl struct {
 	iDispatchVtbl
-	_            uintptr // get_Name (reserved COM slot)
-	_            uintptr // get_Path (reserved COM slot)
-	get_State    uintptr
-	_            uintptr // get_Enabled (reserved COM slot)
-	_            uintptr // put_Enabled (reserved COM slot)
-	Run          uintptr
-	RunEx        uintptr
-	GetInstances uintptr
-	_            uintptr // get_LastRunTime (reserved COM slot)
-	_            uintptr // get_LastTaskResult (reserved COM slot)
-	_            uintptr // get_NumberOfMissedRuns (reserved COM slot)
-	_            uintptr // get_NextRunTime (reserved COM slot)
-	_            uintptr // get_Definition (reserved COM slot)
-	_            uintptr // get_Xml (reserved COM slot)
+	_                  uintptr // get_Name (reserved COM slot)
+	_                  uintptr // get_Path (reserved COM slot)
+	get_State          uintptr
+	_                  uintptr // get_Enabled (reserved COM slot)
+	_                  uintptr // put_Enabled (reserved COM slot)
+	Run                uintptr
+	RunEx              uintptr
+	GetInstances       uintptr
+	get_LastRunTime    uintptr
+	get_LastTaskResult uintptr
+	_                  uintptr // get_NumberOfMissedRuns (reserved COM slot)
+	_                  uintptr // get_NextRunTime (reserved COM slot)
+	_                  uintptr // get_Definition (reserved COM slot)
+	_                  uintptr // get_Xml (reserved COM slot)
 	// put_Xml is not in the IRegisteredTask vtable (Windows SDK taskschd.h).
 	// An extra slot here made Stop invoke GetRunTimes with NULL SYSTEMTIME
 	// pointers, which returns E_POINTER ("Invalid pointer").
@@ -635,10 +751,32 @@ func (t *iRegisteredTask) Run() error {
 	if running != nil {
 		running.Release()
 	}
-	if uint32(hr) == schedSTaskAlreadyRunning {
-		return windows.Errno(schedSTaskAlreadyRunning)
-	}
 	return comError(hr)
+}
+
+// lastRun also succeeds for a task that has never run: Windows then gives a date
+// in 1999 and schedSTaskHasNotRun.
+func (t *iRegisteredTask) lastRun() (taskRun, error) {
+	var date float64 // days since 1899-12-30, local time
+	hr, _, _ := syscall.SyscallN(
+		t.vtbl.get_LastRunTime,
+		uintptr(unsafe.Pointer(t)),
+		uintptr(unsafe.Pointer(&date)),
+	)
+	if err := comError(hr); err != nil {
+		return taskRun{}, err
+	}
+	var result uint32
+	hr, _, _ = syscall.SyscallN(
+		t.vtbl.get_LastTaskResult,
+		uintptr(unsafe.Pointer(t)),
+		uintptr(unsafe.Pointer(&result)),
+	)
+	if err := comError(hr); err != nil {
+		return taskRun{}, err
+	}
+	seconds := int64(math.Round(date * 24 * 60 * 60))
+	return taskRun{at: time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).Add(time.Duration(seconds) * time.Second), result: result}, nil
 }
 
 func (t *iRegisteredTask) Stop() error {
@@ -647,9 +785,6 @@ func (t *iRegisteredTask) Stop() error {
 		uintptr(unsafe.Pointer(t)),
 		0,
 	)
-	if uint32(hr) == schedETaskNotRunning {
-		return windows.Errno(schedETaskNotRunning)
-	}
 	return comError(hr)
 }
 
@@ -724,7 +859,7 @@ func ThrowawayKeepAliveExec() (exe, args string) {
 // Type=scheduled-task production start/stop/status never calls this.
 func RegisterThrowawayTask(folder, name, exe, args string) (string, error) {
 	full := `\` + folder + `\` + name
-	err := withTaskService(func(svc *iTaskService) error {
+	err := withTaskService(context.Background(), func(svc *iTaskService) error {
 		root, err := svc.GetFolder(`\`)
 		if err != nil {
 			return err
@@ -751,7 +886,7 @@ func RegisterThrowawayTask(folder, name, exe, args string) (string, error) {
 }
 
 func DeleteThrowawayTask(folder, name string) error {
-	return withTaskService(func(svc *iTaskService) error {
+	return withTaskService(context.Background(), func(svc *iTaskService) error {
 		sub, err := svc.GetFolder(`\` + folder)
 		if err != nil {
 			return nil
@@ -820,4 +955,7 @@ func xmlEscape(s string) string {
 	return s
 }
 
-const defaultTaskPoll = 100 * time.Millisecond
+const (
+	defaultTaskPoll  = 100 * time.Millisecond
+	taskQueryTimeout = 5 * time.Second
+)

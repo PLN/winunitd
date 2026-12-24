@@ -8,7 +8,8 @@ import (
 
 // TaskScheduler orchestrates an existing registered Windows Task Scheduler
 // task (DESIGN.md §52). Implementations must not create, change, delete,
-// enable, or disable the task definition.
+// enable, or disable the task definition. Start succeeds for a task that is seen
+// running, and for one that ran and has already ended: that one is inactive.
 type TaskScheduler interface {
 	Start(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error)
 	Stop(ctx context.Context, name string, timeout time.Duration) (TaskStatus, error)
@@ -31,7 +32,17 @@ type TaskStatus struct {
 	State     TaskState
 	Instances int
 	PID       int
+	// LastResult is the result of the run when Start returns an inactive task.
+	LastResult uint32
 }
+
+// TaskAcceptedError is a start that failed after Task Scheduler had taken the
+// run. The task may have run or may still do so: nothing may repeat the request.
+type TaskAcceptedError struct{ Err error }
+
+func (e *TaskAcceptedError) Error() string { return e.Err.Error() }
+
+func (e *TaskAcceptedError) Unwrap() error { return e.Err }
 
 // ActiveState maps Task Scheduler state onto existing ActiveState strings
 // (inactive / activating / active / failed). A running instance is active

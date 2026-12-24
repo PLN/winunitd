@@ -479,3 +479,57 @@ func TestCancelledRestartLeavesTheStoppedUnitStopped(t *testing.T) {
 	}
 	assertState(t, m, "peer.service", core.Inactive)
 }
+
+// Issue #64: a bound stop waits for the start of its unit. When Windows does not
+// return that start, the shutdown must end all the same and name the unit, also
+// when only Close comes and no pass has marked the start.
+func TestShutdownEndsWhileBoundStopWaitsForStuckStart(t *testing.T) {
+	for name, end := range map[string]func(context.Context, *Manager) error{
+		"shutdown": func(ctx context.Context, m *Manager) error { return ShutdownAll(ctx, m, nil) },
+		"close":    func(ctx context.Context, m *Manager) error { return m.CloseContext(ctx) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &stuckStartLauncher{stuck: "stuck.service", entered: make(chan struct{}), release: make(chan struct{})}
+			m, clock := managerWithFake(t, l, map[string]string{
+				"stuck.service": "[Unit]\nBindsTo=peer.service\nAfter=peer.service\n" + boundWorker,
+				"peer.service":  boundWorker,
+			})
+			started := make(chan error, 1)
+			go func() { _, err := m.Start(context.Background(), "stuck"); started <- err }()
+			<-l.entered
+			m.mu.Lock()
+			peer := m.units["peer.service"].proc.(*fakeProc)
+			m.mu.Unlock()
+			peer.die(1)
+			waitCond(t, func() bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				return m.boundStopsDone != nil && m.boundStops == nil
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			begin := clock.Now()
+			done := make(chan error, 1)
+			go func() { done <- end(ctx, m) }()
+			var err error
+			for ended := false; !ended; {
+				select {
+				case err = <-done:
+					ended = true
+				case <-time.After(5 * time.Millisecond):
+					clock.Advance(100 * time.Millisecond)
+				}
+			}
+			if !errors.Is(err, ErrLaunchPending) || ctx.Err() != nil || !strings.Contains(err.Error(), "stuck.service: left behind at close") {
+				t.Errorf("end with a stuck start: %v", err)
+			}
+			t.Logf("ended after %s", clock.Now().Sub(begin))
+			close(l.release)
+			waitOperationErrorCompleted(t, m, waitErr(t, started))
+			if l.late.Alive() {
+				t.Error("the late process was left running")
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -508,4 +509,93 @@ func (f *fakeTasks) Query(name string) (runtime.TaskStatus, error) {
 		return runtime.TaskStatus{}, err
 	}
 	return runtime.TaskStatus{State: s.state, Instances: s.instances, PID: s.pid}, nil
+}
+
+// scriptedStartTasks answers Start itself: Task Scheduler took the run, but it
+// was not seen running.
+type scriptedStartTasks struct {
+	*fakeTasks
+	status runtime.TaskStatus
+	err    error
+}
+
+func (s *scriptedStartTasks) Start(context.Context, string, time.Duration) (runtime.TaskStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starts++
+	return s.status, s.err
+}
+
+// A task that has already ended has started, but nothing bound to it may start
+// with it, and Restart= must not run it once more.
+func TestScheduledTaskThatEndedAtOnce(t *testing.T) {
+	launch := &fakeLauncher{}
+	ts := &scriptedStartTasks{fakeTasks: newFakeTasks(testTaskName), status: runtime.TaskStatus{State: runtime.TaskReady, LastResult: 3}}
+	fk := timers.NewFake(time.Time{})
+	m := managerWithTasksClock(t, launch, ts, fk.Clock(), map[string]string{
+		"work.service":  "[Service]\nType=scheduled-task\nTaskName=" + testTaskName + "\nRestart=always\nRestartSec=5s\n",
+		"bound.service": "[Unit]\nBindsTo=work.service\nAfter=work.service\n" + boundWorker,
+	})
+	if st, err := m.Start(context.Background(), "bound"); err != nil || st.ActiveState != "inactive" {
+		t.Fatalf("start of the bound unit = %+v, %v", st, err)
+	}
+	assertState(t, m, "work.service", core.Inactive)
+	if specs := launch.specs(); len(specs) != 0 {
+		t.Fatalf("a unit bound to an ended task was started: %+v", specs)
+	}
+	lines := historyLines(t, m, "the scheduled task ended")
+	if got := historyText(lines); got != "started\nthe scheduled task ended with result 0x00000003" {
+		t.Fatalf("history:\n%s", got)
+	}
+	m.mu.Lock()
+	restarting := m.units["work.service"].restartCancel != nil
+	m.mu.Unlock()
+	if restarting || ts.nstarts() != 1 {
+		t.Fatalf("the task ran %d times, another run is due: %v", ts.nstarts(), restarting)
+	}
+}
+
+func TestScheduledTaskAcceptedRunIsNotRepeated(t *testing.T) {
+	ts := &scriptedStartTasks{fakeTasks: newFakeTasks(testTaskName), err: &runtime.TaskAcceptedError{Err: errors.New("not seen running")}}
+	fk := timers.NewFake(time.Time{})
+	m := managerWithTasksClock(t, &fakeLauncher{}, ts, fk.Clock(), map[string]string{
+		"work.service": "[Service]\nType=scheduled-task\nTaskName=" + testTaskName + "\nRestart=always\nRestartSec=5s\n",
+	})
+	if _, err := m.Start(context.Background(), "work"); err == nil || !strings.Contains(err.Error(), "not seen running") {
+		t.Fatalf("start = %v", err)
+	}
+	assertState(t, m, "work.service", core.Failed)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.units["work.service"].restartCancel != nil {
+		t.Fatal("Restart= would run the task again")
+	}
+}
+
+// Issue #65: a shutdown or stop that comes between admission and recording does
+// not know the target yet, and would leave it running.
+func TestOvertakenNativeStartIsSkipped(t *testing.T) {
+	for name, overtake := range map[string]func(*Manager){
+		"shutdown": (*Manager).sealShutdownLocked,
+		"stop":     func(m *Manager) { m.disarmStartLocked("work.service") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := newFakeTasks(testTaskName)
+			m := managerWithTasks(t, &fakeLauncher{}, ts, map[string]string{
+				"work.service": "[Service]\nType=scheduled-task\nTaskName=" + testTaskName + "\n",
+			})
+			defer m.ops.lock("work.service")()
+			effect, err := m.acceptLaunch(context.Background(), "work.service", nil, nil, m.observeLaunch("work.service", nil, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.releaseLaunch(effect)
+			m.mu.Lock()
+			overtake(m)
+			m.mu.Unlock()
+			if err := m.finishLaunch(effect, m.performLaunch(effect)); err == nil || ts.nstarts() != 0 {
+				t.Fatalf("overtaken start ran the task %d times: %v", ts.nstarts(), err)
+			}
+		})
+	}
 }
