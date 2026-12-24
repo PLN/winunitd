@@ -38,13 +38,15 @@ const ReasonSignalEquivalent = "signal-equivalent"
 const ReasonConfiguration = "configuration"
 
 // StatusReason maps a stored error string to a status Reason= value.
+// The text starts with the main cause; a "; " separates what followed it.
 func StatusReason(err string) string {
+	err, _, _ = strings.Cut(err, "; ")
 	switch {
 	case err == ReasonResourceLimit:
 		return ReasonResourceLimit
 	case err == ReasonSignalEquivalent || strings.HasPrefix(err, ReasonSignalEquivalent+":") || strings.HasPrefix(err, ReasonSignalEquivalent+" ") || signalEquivalentExitStatus(err):
 		return ReasonSignalEquivalent
-	case err == ReasonStartLimit:
+	case err == ReasonStartLimit || strings.HasPrefix(err, ReasonStartLimit+":"):
 		return ReasonStartLimit
 	case err == ReasonConfiguration || strings.HasPrefix(err, ReasonConfiguration+":") || strings.HasPrefix(err, ReasonConfiguration+" "):
 		return ReasonConfiguration

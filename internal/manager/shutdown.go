@@ -322,38 +322,56 @@ func (m *Manager) stopUnitAfterLock(ctx context.Context, name string, release fu
 	notifyErr := m.closeNotifyContext(ctx, name, timeout)
 	stopErr = errors.Join(stopErr, notifyErr, hubErr, helperErr)
 	// Release the per-unit op lock before journal.Wait so a hung
-	// capture cannot block later Start/Stop (issue #68).
+	// capture cannot block later Start/Stop (issue #68). A start that follows
+	// attaches its own output, so take that of this invocation first.
+	output := m.mainOutput(name)
 	release()
-	journalErr := m.waitJournalContext(ctx, name, timeout)
+	journalErr := m.waitOutput(ctx, output, timeout)
 	stopErr = errors.Join(stopErr, journalErr, ctx.Err())
 
 	return m.applyStopCompletion(stopCompletion{owner: stopOwner, process: proc, err: stopErr})
 }
 
-func (m *Manager) waitJournalContext(ctx context.Context, name string, timeout time.Duration) error {
+// mainOutput is the output of a unit's main process at one moment. The unit
+// gate keeps a start from replacing it.
+type mainOutput struct {
+	name       string
+	record     *unitRuntime
+	generation uint64
+	capture    *journal.Capture // the record's own, nil once it was completed
+	stream     *journal.Capture // what to wait for
+}
+
+func (m *Manager) mainOutput(name string) mainOutput {
+	output := mainOutput{name: name}
 	if m == nil || m.journal == nil {
-		return nil
+		return output
 	}
 	m.mu.Lock()
-	record := m.units[name]
-	var capture *journal.Capture
-	var generation uint64
-	if record != nil {
-		capture = record.capture
-		generation = record.gen
+	if output.record = m.units[name]; output.record != nil {
+		output.capture, output.generation = output.record.capture, output.record.gen
 	}
 	m.mu.Unlock()
+	if output.stream = output.capture; output.stream == nil {
+		output.stream = m.journal.MainCapture(name)
+	}
+	return output
+}
+
+func (m *Manager) waitJournalContext(ctx context.Context, name string, timeout time.Duration) error {
+	return m.waitOutput(ctx, m.mainOutput(name), timeout)
+}
+
+func (m *Manager) waitOutput(ctx context.Context, output mainOutput, timeout time.Duration) error {
+	if output.stream == nil {
+		return nil
+	}
 	ctx, cancel := m.clockTimeout(ctx, timeout)
 	defer cancel()
-	complete := false
-	if capture != nil {
-		complete = capture.WaitContext(ctx)
-	} else {
-		complete = m.journal.WaitContext(ctx, name)
-	}
-	m.publishJournalCompletion(name, record, capture, generation, complete)
+	complete := output.stream.WaitContext(ctx)
+	m.publishJournalCompletion(output.name, output.record, output.capture, output.generation, complete)
 	if !complete {
-		log.Printf("winunitd: %s: journal wait exceeded TimeoutStopSec", name)
+		log.Printf("winunitd: %s: journal wait exceeded TimeoutStopSec", output.name)
 		err := ctx.Err()
 		if err == nil {
 			err = context.DeadlineExceeded

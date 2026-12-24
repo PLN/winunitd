@@ -35,7 +35,13 @@ func (m *Manager) replaceLocked(units []*unit.Unit, g *core.Graph, links map[str
 			rt.unavailable = true
 			rt.enabled = false
 			rt.targets = nil
-			rt.cancelRestart()
+			waiting := rt.sub == core.SubAutoRestart
+			rt.disarmRestart()
+			if waiting && rt.nativeTarget() {
+				// The failed start does not tell whether the target runs, so
+				// the record has to stay until a stop has dealt with it.
+				rt.publishStartOutcome(core.Failed)
+			}
 			next[name] = rt
 			continue
 		}

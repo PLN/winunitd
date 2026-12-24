@@ -166,7 +166,7 @@ func (m *Manager) syncHubsLocked() {
 }
 
 // startHubCompanion starts the counterpart unit. A still-running
-// Type=simple early-returns in launchUnitOp without bumping gen (C1);
+// Type=simple early-returns in launch admission without bumping gen (C1);
 // Start is serialized per unit (C3).
 func (m *Manager) startHubCompanion(name string, h *watchRuntime, companion func(*unit.Unit) string) {
 	if m == nil {

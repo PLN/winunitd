@@ -71,12 +71,10 @@ func TestRepeatableOneshotCompletionAndRetainedState(t *testing.T) {
 type heldOneshotLauncher struct {
 	fakeLauncher
 	created chan *fakeProc
-	// The first Stop of a launched oneshot is the interrupted start's
-	// teardown; a later one belongs to an exit or failed-state cleanup worker,
-	// which owns the unit gate and keeps workload cleanup unconfirmed until it
-	// returns. stopGate holds such later Stops until closed; cleanupHeld
-	// receives when a worker is held. While failCleanup is set, later Stops
-	// fail instead, leaving cleanup pending with the gate released;
+	// The interrupted start owns the unit gate and keeps workload cleanup
+	// unconfirmed until its Stop returns. stopGate holds a Stop until closed;
+	// cleanupHeld receives when one is held. While failCleanup is set, a Stop
+	// fails instead, leaving cleanup pending with the gate released;
 	// cleanupFailed receives after such a failure.
 	stopGate      chan struct{}
 	cleanupHeld   chan struct{}
@@ -86,26 +84,23 @@ type heldOneshotLauncher struct {
 
 type gatedStopProcess struct {
 	*fakeProc
-	l     *heldOneshotLauncher
-	stops atomic.Int32
+	l *heldOneshotLauncher
 }
 
 func (p *gatedStopProcess) Stop(timeout time.Duration) error {
-	if p.stops.Add(1) > 1 {
-		if p.l.failCleanup != nil && p.l.failCleanup.Load() {
-			select {
-			case p.l.cleanupFailed <- struct{}{}:
-			default:
-			}
-			return errors.New("injected cleanup failure")
+	if p.l.failCleanup != nil && p.l.failCleanup.Load() {
+		select {
+		case p.l.cleanupFailed <- struct{}{}:
+		default:
 		}
-		if p.l.stopGate != nil {
-			select {
-			case p.l.cleanupHeld <- struct{}{}:
-			default:
-			}
-			<-p.l.stopGate
+		return errors.New("injected cleanup failure")
+	}
+	if p.l.stopGate != nil {
+		select {
+		case p.l.cleanupHeld <- struct{}{}:
+		default:
 		}
+		<-p.l.stopGate
 	}
 	return p.fakeProc.Stop(timeout)
 }
@@ -313,7 +308,12 @@ func TestRepeatableOneshotInterruptedWait(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "timeout", "timeout-refused":
+				waitCond(t, func() bool { return clock.WaitingAt(time.Hour) })
 				clock.Advance(time.Hour)
+				if action == "timeout" {
+					assertNoLaunchDuringHeldCleanup(t, m, l, done)
+					releaseCleanup()
+				}
 			case "restart":
 				restarted = make(chan oneshotReply, 1)
 				go func() { r, err := m.Restart(context.Background(), "work"); restarted <- oneshotReply{r, err} }()
@@ -322,14 +322,8 @@ func TestRepeatableOneshotInterruptedWait(t *testing.T) {
 			if r.err == nil {
 				t.Fatal("interrupted start succeeded")
 			}
-			interrupted := waitOperationErrorCompleted(t, m, r.err)
-			// A timed-out start publishes its failure before workload cleanup
-			// is confirmed (#261); a fresh start must not launch before then.
-			var waiting <-chan oneshotReply
-			switch action {
-			case "timeout":
-				waiting = startBehindHeldCleanup(t, m, l, interrupted.ID, releaseCleanup)
-			case "timeout-refused":
+			waitOperationErrorCompleted(t, m, r.err)
+			if action == "timeout-refused" {
 				refuseStartWhileCleanupFailed(t, m, l, releaseCleanup)
 			}
 			if p.Alive() {
@@ -341,12 +335,8 @@ func TestRepeatableOneshotInterruptedWait(t *testing.T) {
 					t.Fatalf("restart: %+v", r)
 				}
 			}
-			// A completed stop/failure must not prevent an explicit fresh run;
-			// the start that waited behind the held cleanup is that run.
-			done = waiting
-			if done == nil {
-				done = startOneshot(m, context.Background(), "work")
-			}
+			// A completed stop/failure must not prevent an explicit fresh run.
+			done = startOneshot(m, context.Background(), "work")
 			awaitOneshotProcess(t, l).die(0)
 			if r := awaitOneshotReply(t, done); r.err != nil || r.result.ActiveState != "inactive" {
 				t.Fatalf("retry: %+v", r)
@@ -371,49 +361,37 @@ func waitWorkloadCleanupConfirmed(t *testing.T, m *Manager) {
 	})
 }
 
-// A cleanup worker held inside Stop owns the unit gate. A start issued then is
-// admitted as an operation but cannot reach launch admission; once the worker
-// confirms cleanup it launches. Returns that start's reply channel.
-func startBehindHeldCleanup(t *testing.T, m *Manager, l *heldOneshotLauncher, interrupted string, release func()) <-chan oneshotReply {
+// The interrupted start itself holds the unit gate while its cleanup runs. It
+// answers after that, and a start issued meanwhile cannot launch anything.
+func assertNoLaunchDuringHeldCleanup(t *testing.T, m *Manager, l *heldOneshotLauncher, first <-chan oneshotReply) {
 	t.Helper()
 	select {
 	case <-l.cleanupHeld:
 	case <-time.After(3 * time.Second):
-		t.Fatal("cleanup worker did not reach Stop")
+		t.Fatal("interrupted start did not reach Stop")
 	}
 	assertWorkloadCleanupPending(t, m)
-	done := startOneshot(m, context.Background(), "work")
-	var op *protocol.OperationResult
-	waitCond(t, func() bool {
-		st, err := m.Status("work")
-		if err != nil || st.Unit.LastOperationID == interrupted {
-			return false
-		}
-		op, err = m.Operation(st.Unit.LastOperationID)
-		return err == nil
-	})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if r, err := m.Start(ctx, "work"); err == nil || len(l.created) != 0 {
+		t.Fatalf("start during held cleanup: %+v %v, launched %d", r, err, len(l.created))
+	}
 	select {
-	case r := <-done:
-		t.Fatalf("start finished while cleanup was held: %+v", r)
+	case r := <-first:
+		t.Fatalf("interrupted start answered before its cleanup: %+v", r)
 	default:
 	}
-	if op.State != "running" || op.Action != "start" || len(l.created) != 0 {
-		t.Fatalf("start behind held cleanup: %+v, launched %d", op, len(l.created))
-	}
-	release()
-	waitWorkloadCleanupConfirmed(t, m)
-	return done
 }
 
-// A failed cleanup worker leaves workload cleanup pending and releases the
-// unit gate, so a start reaches launch admission and is refused there without
-// launching. A retried stop then confirms cleanup.
+// A failed cleanup leaves the workload pending and releases the unit gate, so
+// a start reaches launch admission and is refused there without launching. A
+// retried stop then confirms cleanup.
 func refuseStartWhileCleanupFailed(t *testing.T, m *Manager, l *heldOneshotLauncher, release func()) {
 	t.Helper()
 	select {
 	case <-l.cleanupFailed:
 	case <-time.After(3 * time.Second):
-		t.Fatal("cleanup worker did not fail")
+		t.Fatal("cleanup did not fail")
 	}
 	assertWorkloadCleanupPending(t, m)
 	if r, err := m.Start(context.Background(), "work"); err == nil || !strings.Contains(err.Error(), "termination is unconfirmed") {

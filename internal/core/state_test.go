@@ -70,6 +70,7 @@ func TestStepAllowed(t *testing.T) {
 		{Inactive, SubNone, EventStopRequested, Deactivating, SubStop},
 		{Deactivating, SubStop, EventStopFinished, Inactive, SubNone},
 		{Activating, SubAutoRestart, EventRestartCancelled, Inactive, SubNone},
+		{Deactivating, SubStop, EventStartRequested, Activating, SubStart}, // while a stop drains its journal
 		{Active, SubRunning, EventWatchdogFailed, Failed, SubWatchdog},
 		{Activating, SubStart, EventWatchdogFailed, Failed, SubWatchdog},
 		{Inactive, SubNone, EventAutoRestart, Activating, SubAutoRestart},
@@ -109,7 +110,7 @@ func TestStepRejected(t *testing.T) {
 		{Inactive, SubNone, EventWatchdogFailed},
 		{Failed, SubNone, EventWatchdogFailed},
 		{Deactivating, SubStop, EventWatchdogFailed},
-		{Deactivating, SubStop, EventStartRequested},
+		{Deactivating, SubNone, EventStartRequested},
 		{Activating, SubStart, EventAutoRestart},
 		{Deactivating, SubStop, EventAutoRestart},
 		{Active, SubRunning, EventRestartCancelled},

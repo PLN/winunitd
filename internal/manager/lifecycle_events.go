@@ -11,99 +11,52 @@ import (
 	"github.com/PLN/winunitd/internal/unit"
 )
 
-// startCompletion is delivered while the member's unit gate is still held.
-// The transaction keeps its own outcome, but cannot replay lifecycle state.
+// startCompletion is the outcome of a member that never reached a launch.
 type startCompletion struct {
 	name string
 	plan *plannedStart
 	err  error
 }
 
-// Adapter errors may format native resources or implement arbitrary Is/As
-// methods. Observe them before entering decision serialization.
-type observedStartCompletion struct {
-	startCompletion
-	message string
-	skipped bool
-}
-
-func observeStartCompletion(event startCompletion) observedStartCompletion {
-	return observedStartCompletion{startCompletion: event, message: waitFailMessage(event.err), skipped: errors.Is(event.err, core.ErrSkipped)}
-}
-
-func (m *Manager) applyStartCompletion(event startCompletion) {
-	observed := observeStartCompletion(event)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.applyStartCompletionLocked(observed)
-}
-
-func (m *Manager) applyStartCompletionLocked(event observedStartCompletion) {
-	planned := event.plan
-	planned.completed = true
-	if m.units[event.name] != planned.record || planned.record.stopEpoch != planned.stopEpoch || m.closed || (!planned.launched && planned.origin != nil && !planned.origin.validLocked(m)) {
-		return
-	}
-	state := core.Active
-	if event.err == nil && planned.record.ownedUnit() != nil {
-		svc := planned.record.ownedUnit().Service
-		if svc != nil && svc.Type == unit.TypeOneshot && !svc.RemainAfterExit {
-			state = core.Inactive
-		}
-	}
-	if event.skipped {
-		state = core.Inactive
-	} else if event.err != nil {
-		state = core.Failed
-	}
-	m.applyStartOutcomeLocked(event.name, state, event.err != nil, planned.launched, event.message)
-	if event.err == nil {
-		m.clearErrLocked(event.name)
-		if u := planned.record.ownedUnit(); scmServiceName(u) != "" || scheduledTaskName(u) != "" {
-			m.startNativeProbesLocked()
-		}
-	}
-	m.reapFailedLocked()
-}
-
-// applyStartOutcomeLocked handles one identity-checked member outcome. Graph
-// transaction snapshots are diagnostic results, never lifecycle input.
-func (m *Manager) applyStartOutcomeLocked(name string, state core.State, failed, launched bool, message string) {
-	rt := m.units[name]
-	if rt == nil || rt.sub == core.SubAutoRestart {
-		return
-	}
-	if state == core.Failed && rt.state == core.Active && !launched {
-		return // successful members survive a rejection before launch
-	}
-	if state == core.Active && rt.stopping {
-		return
-	}
-	if state == core.Inactive && !rt.stopping {
-		if rt.state == core.Active || rt.state == core.Activating || rt.proc != nil {
-			return
-		}
-	}
-	rt.publishStartOutcome(state)
-	if (state == core.Inactive || state == core.Failed) && !rt.stopping {
-		m.queueBoundStopsLocked(name)
-	}
-	if failed && rt.state != core.Active {
-		rt.err = message
-	}
-}
-
 // Jobs blocked by dependencies or cancellation never acquire a unit gate.
 // Their accepted record/generation must still match at event delivery.
 func (m *Manager) applyStartRejection(event startCompletion) {
-	observed := observeStartCompletion(event)
+	// Adapter errors may format native resources or implement arbitrary Is/As
+	// methods. Observe them before entering decision serialization.
+	message, skipped := waitFailMessage(event.err), errors.Is(event.err, core.ErrSkipped)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	plan := event.plan
-	if plan.completed || m.units[event.name] != plan.record || plan.record.gen != plan.gen {
+	m.rejectStartLocked(event.name, event.plan, message, skipped)
+}
+
+// rejectStartLocked publishes a start that was refused before it could launch.
+// Only an idle unit takes the outcome: anything that runs, starts, stops or
+// waits for its restart has an owner that a refused start says nothing about.
+func (m *Manager) rejectStartLocked(name string, planned *plannedStart, message string, skipped bool) {
+	if planned.completed {
 		return
 	}
-	m.applyStartCompletionLocked(observed)
+	planned.completed = true
+	rt := planned.record
+	if m.closed || m.units[name] != rt || rt.gen != planned.gen || rt.stopEpoch != planned.stopEpoch ||
+		(planned.origin != nil && !planned.origin.validLocked(m)) {
+		return
+	}
+	if skipped {
+		rt.disarmRestart() // the condition that skips this start holds for the restart too
+	}
+	if (rt.state != core.Inactive && rt.state != core.Failed) || rt.proc != nil || rt.cleanupPending() {
+		return
+	}
+	if skipped {
+		rt.publishStartOutcome(core.Inactive)
+	} else {
+		rt.publishStartOutcome(core.Failed)
+	}
+	rt.err = message
+	if !rt.stopping {
+		m.queueBoundStopsLocked(name)
+	}
 }
 
 type stopCompletion struct {
@@ -173,57 +126,65 @@ func (m *Manager) applyStopCompletion(event stopCompletion) (*protocol.UnitResul
 // cleanup succeeded. It carries the captured policy, never a later reload.
 type processExitCompletion struct {
 	owner      runtimeIdentity
+	process    runtime.Process // to release; nil when it already was
+	cleanupErr error           // process is not confirmed gone
 	service    *unit.ServiceSpec
 	waitErr    error
+	helperErr  error // counts as a failed exit for Restart=
 	limitHit   bool
-	suppressed bool // an explicit stop/readiness/watchdog path owns the outcome
+	faults     string // what went wrong after the exit, for status
+}
+
+// message is the main process result as status shows it.
+func (e processExitCompletion) message() string {
+	switch {
+	case e.limitHit:
+		return core.ReasonResourceLimit
+	case e.waitErr == nil:
+		return "exit status 0"
+	}
+	return e.waitErr.Error()
 }
 
 // applyProcessExit is a serialized lifecycle decision. The worker completes
 // blocking cleanup before delivery; delayed events must match the exact owner.
-func (m *Manager) applyProcessExit(event processExitCompletion) {
-	if event.suppressed {
-		return
-	}
-	kind := classifyWait(event.waitErr)
-	message := mainExitMessage(event.waitErr)
+// It releases the process, publishes the exit and reserves the restart in one
+// step, so the unit never shows active without its process.
+func (m *Manager) applyProcessExit(event processExitCompletion) *acceptedRecovery {
+	kind := classifyWait(errors.Join(event.waitErr, event.helperErr))
+	message := event.message()
 	if event.limitHit {
 		kind = core.ExitResourceLimit
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	rt := m.units[event.owner.name]
-	if !event.owner.currentLocked(m) || rt.stopping {
-		m.mu.Unlock()
-		return
+	if !event.owner.currentLocked(m) {
+		return nil
+	}
+	if event.process != nil && !m.releaseExitedProcessLocked(event, joinDetail(message, event.faults)) {
+		return nil
 	}
 	if rt.sessionEnded && !event.limitHit {
 		// Killed because its session signed out before it was active.
 		kind, message = core.ExitFailure, sessionEndReason(rt.invocationSession)
 	}
-	// A start without After may have completed while peer cleanup was blocked.
-	// Reconcile it before recovery or final exit publication as well.
-	if event.service == nil || event.service.Type != unit.TypeOneshot || kind != core.ExitSuccess || !event.service.RemainAfterExit {
+	svc := event.service
+	if svc != nil && svc.Type == unit.TypeOneshot && svc.RemainAfterExit && kind == core.ExitSuccess {
+		return nil
+	}
+	if !rt.stopping {
+		// A start without After may have completed while peer cleanup was
+		// blocked. Reconcile it before the exit is published as well.
 		m.queueBoundStopsLocked(event.owner.name)
 	}
-	if event.service != nil && core.ShouldRestart(event.service.Restart, kind) {
-		m.mu.Unlock()
-		m.beginRestart(recoveryRequest{owner: event.owner, delay: restartDelay(event.service)})
-		return
-	}
-	defer m.mu.Unlock()
-	if rt.sub == core.SubWatchdog {
-		return
-	}
-	if event.service != nil && event.service.Type == unit.TypeOneshot && kind == core.ExitSuccess {
-		return
-	}
 	if rt.step(core.EventMainExited) {
-		if event.limitHit {
-			rt.err = core.ReasonResourceLimit
-		} else {
-			rt.err = message
-		}
+		rt.err = joinDetail(message, event.faults)
 	}
+	if svc == nil || !core.ShouldRestart(svc.Restart, kind) {
+		return nil
+	}
+	return m.acceptRecoveryLocked(recoveryRequest{owner: event.owner, delay: restartDelay(svc)})
 }
 
 // watchdogEffect is an accepted cleanup instruction. The worker only performs
@@ -236,11 +197,13 @@ type watchdogEffect struct {
 	stopEligible bool
 	kind         core.ExitKind // what Restart= decides on
 	cause        string        // names the cleanup in its errors
+	reason       string        // why the invocation ends, for status
 }
 
 type watchdogCleanup struct {
 	effect *watchdogEffect
-	err    error
+	err    error  // the process is not confirmed gone
+	faults string // everything that went wrong, for status
 }
 
 // Called after acquiring the unit gate; a queued timeout revalidates its owner.
@@ -257,9 +220,10 @@ func (m *Manager) acceptWatchdogFailure(owner runtimeIdentity) *watchdogEffect {
 	}
 	m.queueBoundStopsLocked(owner.name)
 	rt.health = "unhealthy"
-	rt.err = "watchdog timed out"
+	reason := "watchdog timed out"
+	rt.err = reason
 	rt.terminated = true
-	effect := &watchdogEffect{owner: owner, unit: rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog, stopEligible: stopEligible, kind: core.ExitWatchdog, cause: "watchdog"}
+	effect := &watchdogEffect{owner: owner, unit: rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog, stopEligible: stopEligible, kind: core.ExitWatchdog, cause: "watchdog", reason: reason}
 	rt.setCleanup(cleanupWorkload, effect.process != nil)
 	rt.watchdog = nil
 	return effect
@@ -268,7 +232,6 @@ func (m *Manager) acceptWatchdogFailure(owner runtimeIdentity) *watchdogEffect {
 // Cleanup can release only its exact invocation; recovery checks the same owner
 // again after the worker releases the unit gate.
 func (m *Manager) applyWatchdogCleanup(event watchdogCleanup) bool {
-	message := waitFailMessage(event.err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	owner, proc := event.effect.owner, event.effect.process
@@ -276,8 +239,8 @@ func (m *Manager) applyWatchdogCleanup(event watchdogCleanup) bool {
 	if !owner.currentLocked(m) || !rt.sameOp(owner.gen, proc) {
 		return false
 	}
+	rt.err = joinDetail(event.effect.reason, event.faults)
 	if event.err != nil {
-		rt.err = event.effect.cause + " cleanup: " + message
 		return false
 	}
 	rt.proc = nil
@@ -293,13 +256,7 @@ type processExitEffect struct {
 	unit         *unit.Unit
 	process      runtime.Process
 	cancel       context.CancelFunc
-	suppressed   bool
 	stopEligible bool
-}
-
-type processExitCleanup struct {
-	effect *processExitEffect
-	err    error
 }
 
 func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *processExitEffect {
@@ -320,7 +277,6 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 	effect := &processExitEffect{
 		owner: runtimeIdentity{name: name, record: rt, gen: rt.gen},
 		unit:  rt.ownedUnit(), process: proc, cancel: rt.watchdog,
-		suppressed:   rt.stopping || rt.terminated,
 		stopEligible: rt.state == core.Active,
 	}
 	rt.setCleanup(cleanupWorkload, true)
@@ -329,33 +285,24 @@ func (m *Manager) acceptProcessExitCleanup(name string, proc runtime.Process) *p
 	return effect
 }
 
-func (m *Manager) applyProcessExitCleanup(event processExitCleanup) bool {
-	message := waitFailMessage(event.err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	owner, proc := event.effect.owner, event.effect.process
-	rt := m.units[owner.name]
-	if !owner.currentLocked(m) || !rt.sameOp(owner.gen, proc) || rt.proc != proc {
+// releaseExitedProcessLocked reports whether the unit is free for its next
+// invocation. If not, it has failed with the given detail.
+func (m *Manager) releaseExitedProcessLocked(event processExitCompletion, detail string) bool {
+	rt := event.owner.record
+	if rt.proc != event.process {
 		return false
 	}
-	if event.err != nil {
-		if rt.state != core.Failed {
-			rt.step(core.EventStartFailed)
-		}
-		rt.err = "exit cleanup: " + message
-		if !rt.stopping {
-			m.queueBoundStopsLocked(owner.name)
-		}
-		return false
+	if event.cleanupErr == nil {
+		rt.proc = nil
+		rt.setCleanup(cleanupWorkload, false)
 	}
-	rt.proc = nil
-	rt.setCleanup(cleanupWorkload, false)
 	if rt.cleanupPending() {
 		if rt.state != core.Failed {
 			rt.step(core.EventStartFailed)
 		}
+		rt.err = detail
 		if !rt.stopping {
-			m.queueBoundStopsLocked(owner.name)
+			m.queueBoundStopsLocked(event.owner.name)
 		}
 		return false
 	}
@@ -379,7 +326,7 @@ func (m *Manager) disarmStartLocked(name string) {
 		if rt.startCancel != nil {
 			rt.startCancel()
 		}
-		rt.cancelRestart()
+		rt.disarmRestart()
 	}
 }
 
@@ -408,7 +355,7 @@ func (m *Manager) acceptStopCleanup(name string) (*stopEffect, error) {
 		unit:  rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog,
 		stopEligible: rt.state == core.Active,
 	}
-	rt.cancelRestart()
+	rt.disarmRestart()
 	rt.watchdog = nil
 	rt.step(core.EventStopRequested)
 	if rt.proc != nil || scmServiceName(effect.unit) != "" || scheduledTaskName(effect.unit) != "" {
@@ -424,44 +371,6 @@ func (m *Manager) releaseStopCleanup(effect *stopEffect) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	effect.owner.record.operations--
-}
-
-type failedProcessEffect struct {
-	owner   runtimeIdentity
-	process runtime.Process
-}
-
-func (m *Manager) reapFailedLocked() {
-	for name, rt := range m.units {
-		if rt == nil || rt.state != core.Failed || rt.proc == nil || rt.cleanupPending() {
-			continue
-		}
-		effect := failedProcessEffect{owner: runtimeIdentity{name: name, record: rt, gen: rt.gen}, process: rt.proc}
-		rt.setCleanup(cleanupWorkload, true)
-		go m.reapFailed(effect)
-	}
-}
-
-func (m *Manager) acceptFailedProcessCleanup(effect failedProcessEffect) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return !m.closed && effect.owner.currentLocked(m) && effect.owner.record.proc == effect.process
-}
-
-func (m *Manager) applyFailedProcessCleanup(effect failedProcessEffect, err error) {
-	message := waitFailMessage(err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !effect.owner.currentLocked(m) || effect.owner.record.proc != effect.process {
-		return
-	}
-	rt := effect.owner.record
-	if err != nil {
-		rt.err = "failed-state cleanup: " + message
-		return
-	}
-	rt.proc = nil
-	rt.setCleanup(cleanupWorkload, false)
 }
 
 // A stop retry may change the operation generation while joining the same
@@ -522,16 +431,23 @@ func (m *Manager) applyHubCleanup(event hubCleanup) {
 // worker waits. Delay and launch never run inside this lifecycle decision.
 type acceptedRecovery struct {
 	context.Context
-	delay time.Duration
-	owner runtimeIdentity
+	cancel context.CancelFunc
+	delay  time.Duration
+	owner  runtimeIdentity
 }
 
 func (m *Manager) acceptRecovery(request recoveryRequest) *acceptedRecovery {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.acceptRecoveryLocked(request)
+}
+
+// acceptRecoveryLocked moves an ended unit to its restart wait. The caller must
+// run the returned work; without it the unit keeps the outcome it already has.
+func (m *Manager) acceptRecoveryLocked(request recoveryRequest) *acceptedRecovery {
 	owner := request.owner
 	rt := m.units[owner.name]
-	if m.closed || !owner.currentLocked(m) || rt.stopping || rt.unavailable || rt.cleanupPending() || rt.proc != nil {
+	if m.closed || m.cfg.AdmissionHold != "" || !owner.currentLocked(m) || rt.stopping || rt.unavailable || rt.restartBlocked() || rt.proc != nil {
 		return nil
 	}
 	if rt.sub == core.SubAutoRestart && rt.restartCancel != nil && rt.restartGeneration == rt.gen {
@@ -541,15 +457,14 @@ func (m *Manager) acceptRecovery(request recoveryRequest) *acceptedRecovery {
 		m.failStartLimitLocked(rt)
 		return nil
 	}
-	if rt.state == core.Activating && rt.sub == core.SubStart && rt.ownedUnit().Service != nil && rt.ownedUnit().Service.Type == unit.TypeOneshot {
-		rt.step(core.EventStartFailed)
+	// The error stays: status shows during the wait why the unit restarts.
+	if !rt.step(core.EventAutoRestart) {
+		return nil
 	}
-	if rt.step(core.EventAutoRestart) {
-		rt.err = ""
-		m.queueBoundStopsLocked(owner.name)
-		if rt.stopping {
-			return nil // a dependency cycle included the recovering peer
-		}
+	m.queueBoundStopsLocked(owner.name)
+	if rt.stopping {
+		rt.disarmRestart()
+		return nil // a dependency cycle included the recovering peer
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	rt.cancelRestart()
@@ -563,7 +478,7 @@ func (m *Manager) acceptRecovery(request recoveryRequest) *acceptedRecovery {
 		rt.restartAttempt++
 	}
 	rt.restartDelay = delay
-	return &acceptedRecovery{Context: ctx, delay: delay, owner: owner}
+	return &acceptedRecovery{Context: ctx, cancel: cancel, delay: delay, owner: owner}
 }
 
 func (m *Manager) acceptWatchdog(name string, gen uint64, cancel context.CancelFunc) (runtimeIdentity, context.CancelFunc, bool) {
@@ -587,25 +502,6 @@ func (m *Manager) detachWatchdog(name string) context.CancelFunc {
 		return cancel
 	}
 	return nil
-}
-
-// Accept native completion before producing a timer activation observation.
-// Persistence/scheduler work stays outside the decision; the returned timestamp
-// belongs to this accepted observation, not a later worker delivery time.
-func (m *Manager) acceptNativeStart(ctx context.Context, owner runtimeIdentity, autoRestart bool) (time.Time, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ctx.Err() != nil || m.closed || !owner.currentLocked(m) || owner.record.stopping {
-		return time.Time{}, false
-	}
-	if autoRestart {
-		if !owner.record.step(core.EventStartSucceeded) {
-			return time.Time{}, false
-		}
-		owner.record.err = ""
-		m.startNativeProbesLocked()
-	}
-	return m.now(), true
 }
 
 func (m *Manager) retainNotifyDisposal(nrt *notifyRuntime) bool {

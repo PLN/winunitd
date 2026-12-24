@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/PLN/winunitd/internal/core"
+	"github.com/PLN/winunitd/internal/unit"
 )
 
 func TestStaleCleanupEventCannotChangeReplacement(t *testing.T) {
-	for _, source := range []string{"watchdog", "exit", "failed-process", "readiness", "oneshot", "late-launch", "activation"} {
+	for _, source := range []string{"watchdog", "exit", "launch", "ended-launch", "activation"} {
 		for _, failed := range []bool{false, true} {
 			label := source + "/success"
 			if failed {
@@ -40,25 +41,22 @@ func TestStaleCleanupEventCannotChangeReplacement(t *testing.T) {
 					if effect == nil {
 						t.Fatal("exit cleanup was not accepted")
 					}
-					deliver = func(err error) bool { return m.applyProcessExitCleanup(processExitCleanup{effect: effect, err: err}) }
-				} else if source == "failed-process" {
-					effect := failedProcessEffect{owner: owner, process: proc}
-					deliver = func(err error) bool { m.applyFailedProcessCleanup(effect, err); return false }
-				} else {
-					effect := &launchEffect{owner: owner, unit: capturedUnit}
+					always := &unit.ServiceSpec{Restart: unit.RestartAlways}
 					deliver = func(err error) bool {
-						switch source {
-						case "readiness":
-							m.applyReadinessCleanup(effect, proc, err)
-						case "oneshot":
-							m.applyOneshotCleanup(effect, proc, err, errors.New("old wait failed"))
-						case "late-launch":
-							m.applyLateLaunchCleanup(effect, proc, err)
-						case "activation":
-							_, accepted := m.acceptProcessActivation(context.Background(), effect, proc)
-							return accepted
+						return m.applyProcessExit(processExitCompletion{owner: effect.owner, process: proc, cleanupErr: err, service: always}) != nil
+					}
+				} else {
+					effect := &launchEffect{owner: owner, unit: capturedUnit, operation: context.Background(), ctx: context.Background()}
+					result := launchResult{process: proc}
+					deliver = func(err error) bool {
+						if source != "activation" {
+							result = reportLaunch(errors.New("old start failed"), launchFault{"start cleanup", err}).retryable()
+							result.process, result.ended = proc, source == "ended-launch"
 						}
-						return false
+						m.mu.Lock()
+						defer m.mu.Unlock()
+						decision := m.finishLaunchLocked(effect, result)
+						return decision.err == nil || decision.abandon || decision.recovery != nil
 					}
 				}
 				if _, err := m.Stop(name); err != nil {

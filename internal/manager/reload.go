@@ -298,6 +298,12 @@ func (rt *unitRuntime) retainWithoutConfig() bool {
 	if (rt.capture != nil && !rt.capture.Complete()) || rt.proc != nil || rt.notify != nil || rt.hub != nil || rt.operations != 0 || rt.cleanupPending() {
 		return true
 	}
-	native := scmServiceName(rt.ownedUnit()) != "" || scheduledTaskName(rt.ownedUnit()) != ""
-	return native && rt.state != core.Inactive
+	return rt.nativeTarget() && rt.state != core.Inactive
+}
+
+// nativeTarget reports whether the unit stands for a service or a task that
+// Windows runs.
+func (rt *unitRuntime) nativeTarget() bool {
+	u := rt.ownedUnit()
+	return scmServiceName(u) != "" || scheduledTaskName(u) != ""
 }

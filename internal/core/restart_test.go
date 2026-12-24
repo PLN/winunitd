@@ -71,6 +71,16 @@ func TestStatusReason(t *testing.T) {
 	if StatusReason("main process exited") != "" {
 		t.Fatal("other errors have no reason")
 	}
+	for text, want := range map[string]string{
+		"start-limit: exit status 42":                 ReasonStartLimit,
+		"resource-limit; ExecStop: timed out":         ReasonResourceLimit,
+		"exit status 3221225477; ExecStop: timed out": ReasonSignalEquivalent,
+		"exit status 42; notification cleanup: busy":  "",
+	} {
+		if got := StatusReason(text); got != want {
+			t.Fatalf("StatusReason(%q) = %q, want %q", text, got, want)
+		}
+	}
 	if StatusReason("start-limit-hit") != "" {
 		t.Fatal("start-limit-hit is not the status reason token")
 	}

@@ -315,20 +315,24 @@ func (s *Store) Wait(unit string) { s.WaitContext(context.Background(), unit) }
 // WaitContext preserves capture ownership on timeout. Every retry joins the
 // same completion; it cannot report success merely because an earlier wait expired.
 func (s *Store) WaitContext(ctx context.Context, unit string) bool {
+	return s.MainCapture(unit).WaitContext(ctx)
+}
+
+// MainCapture returns the unit's main capture as it is now. If all of them have
+// ended, it returns a completed one: waiting for it only flushes the journal.
+func (s *Store) MainCapture(unit string) *Capture {
 	if s == nil {
-		return true
-	}
-	if ctx == nil {
-		ctx = context.Background()
+		return nil
 	}
 	unit = canonicalUnit(unit)
 	s.mu.Lock()
-	capture := s.mainCaptures[unit]
-	s.mu.Unlock()
-	if capture == nil {
-		return s.syncUnitContext(ctx, unit)
+	defer s.mu.Unlock()
+	if capture := s.mainCaptures[unit]; capture != nil {
+		return capture
 	}
-	return capture.WaitContext(ctx)
+	done := make(chan struct{})
+	close(done)
+	return &Capture{store: s, unit: unit, done: done}
 }
 
 func (s *Store) capture(unit string, pid int, inv string, origin Origin, stream string, r io.Reader, group *captureGroup) {

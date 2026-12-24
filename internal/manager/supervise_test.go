@@ -147,10 +147,6 @@ RestartSec=1s
 	if err := waitErr(t, errc); err == nil {
 		t.Fatal("expected TimeoutStartSec failure")
 	}
-	// RestartSec>0 so beginRestart sits in SubAutoRestart until Start's
-	// applyRunLocked returns. RestartSec=0 can install the new proc while
-	// applyRunLocked still stamps the failed Start (Failed over
-	// Activating/start; reapFailed then kills it).
 	waitSub(t, m, "late.service", core.SubAutoRestart)
 	advanceArmed(t, fk, time.Second)
 	waitCond(t, func() bool { return launch.nstarts() >= 2 })

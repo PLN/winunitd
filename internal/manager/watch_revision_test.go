@@ -261,7 +261,7 @@ func TestReloadPreservesWatchBeforeStartPublication(t *testing.T) {
 	rt.operations++
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); rt.operations--; m.mu.Unlock() }()
-	if err := m.launchUnit(context.Background(), "input.path", false); err != nil {
+	if err := m.launchUnit(context.Background(), "input.path"); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()

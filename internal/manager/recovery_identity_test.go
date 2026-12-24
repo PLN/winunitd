@@ -171,7 +171,7 @@ func TestRecoveryRevalidatesAfterWaitingForUnitGate(t *testing.T) {
 	})
 	// The gate holder completes a newer explicit attempt while recovery is
 	// already queued. Its failure must not authorize the old recovery request.
-	if err := m.launchUnitOp(context.Background(), name, false); err == nil {
+	if err := m.launchUnitOwnedOp(context.Background(), name, nil, nil); err == nil {
 		t.Fatal("fresh adapter start did not hit injected failure")
 	}
 	// Cancellation must release the obsolete wait even while the newer native

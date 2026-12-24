@@ -190,7 +190,7 @@ func (m *Manager) acceptSessionEnd(owner runtimeIdentity, proc runtime.Process) 
 	m.queueBoundStopsLocked(owner.name)
 	rt.err = sessionEndReason(rt.invocationSession)
 	rt.terminated = true
-	effect := &watchdogEffect{owner: owner, unit: rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog, stopEligible: true, kind: core.ExitFailure, cause: "sign-out"}
+	effect := &watchdogEffect{owner: owner, unit: rt.ownedUnit(), process: rt.proc, cancel: rt.watchdog, stopEligible: true, kind: core.ExitFailure, cause: "sign-out", reason: rt.err}
 	rt.setCleanup(cleanupWorkload, true)
 	rt.watchdog = nil
 	return effect

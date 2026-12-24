@@ -263,6 +263,10 @@ RestartSec=5s
 		t.Fatal("first start should fail")
 	}
 	waitSub(t, m, "legacy-backup.service", core.SubAutoRestart)
+	// The proxy waits for its own retry: that is not the state of the target.
+	if st := outcomeStatus(t, m, "legacy-backup"); st.ActiveState != "activating" || !strings.Contains(st.Error, "refused") {
+		t.Fatalf("waiting proxy shows %+v", st)
+	}
 	advanceWait(t, fk, 5*time.Second)
 	waitCond(t, func() bool {
 		st, err := m.Status("legacy-backup")

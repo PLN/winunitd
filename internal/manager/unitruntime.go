@@ -137,6 +137,15 @@ func (rt *unitRuntime) cancelRestart() {
 	c()
 }
 
+// disarmRestart cancels a pending restart and takes the unit out of the wait
+// that it owned. Nothing would end that state once its worker is gone.
+func (rt *unitRuntime) disarmRestart() {
+	rt.cancelRestart()
+	if rt.state == core.Activating && rt.sub == core.SubAutoRestart {
+		rt.step(core.EventRestartCancelled)
+	}
+}
+
 // unitTeardown holds async control handles taken off a unitRuntime so
 // dropping or closing the unit cannot relaunch or leave a stale substate.
 type unitTeardown struct {
@@ -221,14 +230,4 @@ func (m *Manager) stoppingOfLocked(name string) bool {
 		return rt.stopping
 	}
 	return false
-}
-
-func (m *Manager) setErrLocked(name, msg string) {
-	if rt := m.runtimeLocked(name); rt != nil {
-		rt.err = msg
-	}
-}
-
-func (m *Manager) clearErrLocked(name string) {
-	m.setErrLocked(name, "")
 }
