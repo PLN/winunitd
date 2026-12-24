@@ -23,7 +23,7 @@ Go, WiX, .NET, or Python.
 
 | Path | Contents |
 | --- | --- |
-| `%ProgramFiles%\winunitd\bin` | `winunitd.exe`, `winctl.exe`, `winunit-notify.exe` |
+| `%ProgramFiles%\winunitd\bin` | `winunitd.exe`, `winunitd-helper.exe`, `winctl.exe`, `winunit-notify.exe` |
 | `%ProgramFiles%\winunitd\doc` | License, notices, this document, the unit reference, and examples |
 | `%ProgramData%\winunitd` | `units`, `enabled`, `journal`, `runtime`, `linger`, `daemon` |
 
@@ -116,8 +116,8 @@ report stopped and for that process to exit. Microsoft documents about a
 helper has already stopped the service. The 180-second budget is the
 contract; the stock wait is a backstop.
 
-After the stop, the helper opens `winunitd.exe`, `winctl.exe`, and
-`winunit-notify.exe` without sharing. If one of those files is still open,
+After the stop, the helper opens `winunitd.exe`, `winunitd-helper.exe`,
+`winctl.exe`, and `winunit-notify.exe` without sharing. If one of those files is still open,
 or the service process is still alive, replacement aborts. The MSI log
 contains `abort replacement`.
 

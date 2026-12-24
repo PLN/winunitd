@@ -11,8 +11,9 @@
 /packaging/**/obj/
 /packaging/**/bin/
 
-# Local Unix-style builds of the three cmds (Windows artifacts are covered by *.exe)
+# Local Unix-style builds of the cmds (Windows artifacts are covered by *.exe)
 /winunitd
+/winunitd-helper
 /winctl
 /winunit-notify
 

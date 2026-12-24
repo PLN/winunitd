@@ -338,7 +338,7 @@ func waitServiceState(s *mgr.Service, want svc.State, deadline time.Time) error 
 
 func lockedPayloads(installDir string) ([]string, error) {
 	var locked []string
-	for _, name := range []string{"winunitd.exe", "winctl.exe", "winunit-notify.exe"} {
+	for _, name := range []string{"winunitd.exe", "winunitd-helper.exe", "winctl.exe", "winunit-notify.exe"} {
 		inUse, err := payloadInUse(filepath.Join(installDir, "bin", name))
 		if err != nil {
 			return nil, err

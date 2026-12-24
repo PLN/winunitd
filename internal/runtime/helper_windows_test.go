@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/PLN/winunitd/internal/helper"
 	"github.com/PLN/winunitd/internal/runtime/runtimetest/nestedjob"
 	"golang.org/x/sys/windows"
 )
@@ -23,18 +24,10 @@ func helperMode() string {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) == 4 && os.Args[1] == UserDesktopHelperFlag {
-		if err := ServeUserDesktopHelper(os.Args[2], os.Args[3], os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+	if len(os.Args) > 1 && (os.Args[1] == helper.DesktopFlag || os.Args[1] == helper.ProfileKeeperFlag) {
+		os.Exit(helper.Run(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	if len(os.Args) == 2 && os.Args[1] == ProfileKeeperFlag {
-		for {
-			time.Sleep(time.Hour)
-		}
-	}
+	findHelper = os.Executable
 	switch helperMode() {
 	case "terminate":
 		pid, _ := strconv.Atoi(os.Getenv("WINUNITD_TERMINATE_PID"))

@@ -4,7 +4,7 @@ if (Get-Service winunitd -ErrorAction SilentlyContinue) { throw 'Fresh guest req
 if (Get-NetRoute -DestinationPrefix @('0.0.0.0/0', '::/0') -ErrorAction SilentlyContinue) { throw 'Disconnect maintenance routing before qualification' }
 Set-Location C:\winunitd-lab
 Start-Transcript C:\winunitd-lab\smoke-before-reboot.log
-Get-FileHash .\winunitd.exe, .\winctl.exe
+Get-FileHash .\winunitd.exe, .\winunitd-helper.exe, .\winctl.exe
 New-Item -ItemType Directory -Force C:\winunitd-lab\data\units | Out-Null
 'while ($true) { Write-Output "winunitd lab heartbeat"; Start-Sleep -Seconds 5 }' | Set-Content C:\winunitd-lab\fixture.ps1
 @"

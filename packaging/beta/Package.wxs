@@ -15,6 +15,7 @@
 						Arguments="--base-dir &quot;[DATADIR].&quot;" Vital="yes" />
 					<ServiceControl Id="ControlDaemon" Name="winunitd" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
 				</Component>
+				<Component Id="Helper" Guid="427DB0DD-4390-4B47-8C36-A845B72D47E1"><File Source="$(Payload)\winunitd-helper.exe" KeyPath="yes" /></Component>
 				<Component Id="Control" Guid="5AF0FE85-785D-46A1-A0E7-D1907D8D353A"><File Source="$(Payload)\winctl.exe" KeyPath="yes" /></Component>
 				<Component Id="Notify" Guid="649F33A5-E585-4560-BBAA-B486DB606E23"><File Source="$(Payload)\winunit-notify.exe" KeyPath="yes" /></Component>
 				<Component Id="License" Guid="EA7B9F3C-0E33-4BD2-A8D0-782159D5F6FB"><File Source="$(Repo)\LICENSE" KeyPath="yes" /></Component>
@@ -39,7 +40,7 @@
 			</Directory>
 		</StandardDirectory>
 		<Feature Id="Main">
-			<ComponentRef Id="Daemon" /><ComponentRef Id="Control" /><ComponentRef Id="Notify" />
+			<ComponentRef Id="Daemon" /><ComponentRef Id="Helper" /><ComponentRef Id="Control" /><ComponentRef Id="Notify" />
 			<ComponentRef Id="License" /><ComponentRef Id="Notices" /><ComponentRef Id="Instructions" />
 			<ComponentRef Id="UnitReference" /><ComponentRef Id="RetainedData" />
 			<ComponentRef Id="RetainedUnits" />

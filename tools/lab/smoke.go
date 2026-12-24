@@ -60,7 +60,7 @@ func smokeArchive(dir, commit string) ([]byte, error) {
 	}
 	seen := map[string]bool{}
 	for _, artifact := range m.Artifacts {
-		if seen[artifact.Name] || (artifact.Name != "winunitd.exe" && artifact.Name != "winctl.exe" && artifact.Name != "winunit-notify.exe" && !(m.Schema == 2 && artifact.Name == "THIRD-PARTY-NOTICES.txt")) {
+		if seen[artifact.Name] || (artifact.Name != "winunitd.exe" && artifact.Name != "winctl.exe" && artifact.Name != "winunit-notify.exe" && !(m.Schema == 2 && (artifact.Name == "winunitd-helper.exe" || artifact.Name == "THIRD-PARTY-NOTICES.txt"))) {
 			return nil, fmt.Errorf("unexpected or duplicate artifact")
 		}
 		seen[artifact.Name] = true
@@ -81,7 +81,7 @@ func smokeArchive(dir, commit string) ([]byte, error) {
 	}
 	expected := 3
 	if m.Schema == 2 {
-		expected = 4
+		expected = 5
 	}
 	if len(seen) != expected {
 		return nil, fmt.Errorf("incomplete artifact set")

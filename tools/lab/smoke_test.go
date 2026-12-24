@@ -12,7 +12,7 @@ import (
 
 func TestArtifactAdmission(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	for _, scenario := range []string{"valid", "valid-v2", "missing-notice", "dirty", "wrong-commit", "changed-bytes", "path-traversal", "missing-artifact", "duplicate"} {
+	for _, scenario := range []string{"valid", "valid-v2", "missing-notice", "missing-helper", "dirty", "wrong-commit", "changed-bytes", "path-traversal", "missing-artifact", "duplicate"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			artifacts := []map[string]any{}
@@ -25,14 +25,17 @@ func TestArtifactAdmission(t *testing.T) {
 			}
 			m := map[string]any{"schema": 1, "commit": commit, "dirty": false, "goos": "windows", "goarch": "amd64"}
 
-			if scenario == "valid-v2" || scenario == "missing-notice" {
+			if scenario == "valid-v2" || scenario == "missing-notice" || scenario == "missing-helper" {
 				m["schema"] = 2
-				if scenario != "missing-notice" {
-					data := []byte("license fixture")
-					if err := os.WriteFile(filepath.Join(dir, "THIRD-PARTY-NOTICES.txt"), data, 0600); err != nil {
+				for name, missing := range map[string]string{"winunitd-helper.exe": "missing-helper", "THIRD-PARTY-NOTICES.txt": "missing-notice"} {
+					if scenario == missing {
+						continue
+					}
+					data := []byte("fixture " + name)
+					if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 						t.Fatal(err)
 					}
-					artifacts = append(artifacts, map[string]any{"name": "THIRD-PARTY-NOTICES.txt", "size": len(data), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))})
+					artifacts = append(artifacts, map[string]any{"name": name, "size": len(data), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))})
 				}
 			}
 			switch scenario {

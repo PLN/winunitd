@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PLN/winunitd/internal/helper"
 	"golang.org/x/sys/windows"
 )
 
@@ -161,8 +162,8 @@ func finishOpen(spec AccountSessionSpec, info UserInfo, tok *UserToken, logon st
 		return fail(fmt.Errorf("%s token belongs to %s, not %s", kind, got, info.SID))
 	}
 	keeper, desktop, err := startHeadlessProcess(native, UserManagerSpec{
-		SID: info.SID, Token: tok, Exe: spec.Exe, Daemon: spec.Daemon, LoadProfile: true,
-	}, []string{spec.Exe, ProfileKeeperFlag})
+		SID: info.SID, Token: tok, Exe: spec.Helper, Daemon: spec.Daemon, LoadProfile: true,
+	}, spec.Helper, []string{spec.Helper, helper.ProfileKeeperFlag})
 	s.plat.keeper = keeper
 	if err != nil {
 		return fail(fmt.Errorf("profile keeper for %s: %w", spec.Account, err))

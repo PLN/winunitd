@@ -654,7 +654,7 @@ If linger is enabled while an interactive manager runs, signing out ends that
 manager and its services with the session. The broker then starts a headless
 manager, which starts the enabled services again.
 
-A separate SYSTEM helper, using the same daemon executable, holds a private
+A separate SYSTEM process, `winunitd-helper.exe`, holds a private
 window station and desktop restricted to SYSTEM and the target SID. It is an
 owned process under the broker job, and never starts a user manager itself.
 The broker keeps helper cleanup and the bounded readiness read until they finish.

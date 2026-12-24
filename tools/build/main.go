@@ -97,7 +97,7 @@ func run() error {
 	}
 	m := manifest{Schema: 2, Version: *releaseVersion, Commit: commit, Dirty: status != "", Go: want,
 		GOOS: *goos, GOARCH: *arch, GoModHash: modHash, GoSumHash: sumHash}
-	names := []string{"winunitd", "winctl", "winunit-notify"}
+	names := []string{"winunitd", "winunitd-helper", "winctl", "winunit-notify"}
 	args := []string{"build", "-trimpath", "-buildvcs=true", "-ldflags", "-X github.com/PLN/winunitd/internal/version.Version=" + *releaseVersion, "-o", *out}
 	for _, name := range names {
 		args = append(args, "./cmd/"+name)
@@ -193,9 +193,10 @@ func matchRevision(bi *debug.BuildInfo, commit string) error {
 
 func executableInfo(name, release string) winres.Info {
 	desc := map[string]string{
-		"winunitd":       "WinUnit Manager",
-		"winctl":         "WinUnit Manager control",
-		"winunit-notify": "WinUnit Manager notify helper",
+		"winunitd":        "WinUnit Manager",
+		"winunitd-helper": "WinUnit Manager account helper",
+		"winctl":          "WinUnit Manager control",
+		"winunit-notify":  "WinUnit Manager notify helper",
 	}
 	return winres.Info{
 		InternalName:     name,

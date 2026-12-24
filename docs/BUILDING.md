@@ -31,7 +31,7 @@ SA4023 because non-Windows API stubs always fail; their Windows callers must sti
 check errors. The Windows-only test command field has a narrow U1000 exemption.
 Unused COM entries retain blank pointer-sized slots to preserve ABI offsets.
 
-`tools/build` runs on Windows or Linux and defaults to Windows/amd64 output under `dist/`. Use `-goos` and `-goarch` to select another compilation target; compilation alone does not qualify it. The command builds all three executables with CGO disabled and source paths trimmed. It fixes the baseline architecture level and clears ambient build flags/experiments for child builds. Race tests still require the host C compiler; no C compiler is needed for the production binaries.
+`tools/build` runs on Windows or Linux and defaults to Windows/amd64 output under `dist/`. Use `-goos` and `-goarch` to select another compilation target; compilation alone does not qualify it. The command builds all four executables with CGO disabled and source paths trimmed. It fixes the baseline architecture level and clears ambient build flags/experiments for child builds. Race tests still require the host C compiler; no C compiler is needed for the production binaries.
 
 Use `-version 0.2.0-beta` for a release candidate. The build records that version
 in the manifest and links it into the daemon/CLI version output. The beta MSI
@@ -41,11 +41,11 @@ the already approved WiX 7.0.0/.NET 10.0.400 build tooling. Both package scripts
 build the servicing helper with the payload's release value and then run
 `tools/package-identity`. It refuses the package unless the build manifest lists
 exactly the files the installer packages from the payload directory
-(`winunitd.exe`, `winctl.exe`, `winunit-notify.exe` and
+(`winunitd.exe`, `winunitd-helper.exe`, `winctl.exe`, `winunit-notify.exe` and
 `THIRD-PARTY-NOTICES.txt`), each once under its own name; each of those files
-matches its listed hash; and the three executables and the helper, read from the
+matches its listed hash; and the four executables and the package helper, read from the
 produced files, share one source revision, unmodified state, release, toolchain
-and target, with the daemon, CLI and helper linking that release. The token
+and target, with the daemon, CLI and package helper linking that release. The token
 library the script builds afterwards is recorded in the package manifest by hash
 only. The check reads the payload directory before WiX packages it; it does not
 inspect the built MSI. The package manifest records that identity; with

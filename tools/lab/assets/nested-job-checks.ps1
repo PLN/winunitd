@@ -16,9 +16,9 @@ are parameters; nothing environment-specific is built in.
 
 Admission: -Admission names the controller's reviewed run manifest (schema
 1, a full clean source commit and the SHA-256 of every admitted executable).
-Before anything is installed or crashed, the installed winunitd.exe and
-winctl.exe and the fixture must match its artifacts named winunitd.exe,
-winctl.exe and nested-job.exe; the fixture checks the manifest again and
+Before anything is installed or crashed, the installed winunitd.exe,
+winunitd-helper.exe and winctl.exe and the fixture must match its artifacts
+named winunitd.exe, winunitd-helper.exe, winctl.exe and nested-job.exe; the fixture checks the manifest again and
 records its hash in the result.
 
 Evidence: the transcript (driver.log), the observer report and the case
@@ -117,6 +117,7 @@ $layout = Get-NestedJobLayout -Case $Case -Mode $Mode -Identity $Identity -Repet
 $name, $caseDir = $layout.Name, $layout.CaseDir
 $expectSid = if ($headless) { $HeadlessSid } else { 'S-1-5-18' }
 $daemon = Join-Path $InstallDir 'winunitd.exe'
+$helper = Join-Path $InstallDir 'winunitd-helper.exe'
 $winctl = Join-Path $InstallDir 'winctl.exe'
 
 # The admitted build, checked before anything is installed or crashed.
@@ -127,7 +128,7 @@ function Get-AdmittedHash([string]$Name) {
 	if ($found.Count -ne 1 -or $found[0].sha256 -notmatch '^[0-9a-f]{64}$') { throw "The admission manifest does not admit $Name" }
 	return $found[0].sha256
 }
-$admitted = @{ $Fixture = Get-AdmittedHash 'nested-job.exe'; $daemon = Get-AdmittedHash 'winunitd.exe'; $winctl = Get-AdmittedHash 'winctl.exe' }
+$admitted = @{ $Fixture = Get-AdmittedHash 'nested-job.exe'; $daemon = Get-AdmittedHash 'winunitd.exe'; $helper = Get-AdmittedHash 'winunitd-helper.exe'; $winctl = Get-AdmittedHash 'winctl.exe' }
 foreach ($file in $admitted.Keys) {
 	if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $admitted[$file]) { throw "$(Split-Path -Leaf $file) is not the admitted build" }
 }

@@ -45,10 +45,11 @@ func linked(info *debug.BuildInfo, release string) executable {
 // testPayload is a complete set of checked binaries of one build.
 func testPayload(helper executable) map[string]executable {
 	return map[string]executable{
-		"winunitd.exe":       linked(testInfo(nil), "0.1.0-alpha"),
-		"winctl.exe":         linked(testInfo(nil), "0.1.0-alpha"),
-		"winunit-notify.exe": {info: testInfo(nil)},
-		helperKey:            helper,
+		"winunitd.exe":        linked(testInfo(nil), "0.1.0-alpha"),
+		"winctl.exe":          linked(testInfo(nil), "0.1.0-alpha"),
+		"winunit-notify.exe":  {info: testInfo(nil)},
+		"winunitd-helper.exe": {info: testInfo(nil)},
+		helperKey:             helper,
 	}
 }
 
@@ -90,7 +91,7 @@ func TestCheckRequiresOneBuild(t *testing.T) {
 		}
 	}
 	// Every payload executable and the helper are checked, and nothing else.
-	for _, name := range []string{"winunitd.exe", "winctl.exe", "winunit-notify.exe", helperKey} {
+	for _, name := range []string{"winunitd.exe", "winctl.exe", "winunit-notify.exe", "winunitd-helper.exe", helperKey} {
 		missing := payload(linked(testInfo(nil), "0.1.0-alpha"))
 		delete(missing, name)
 		if _, err := check(testManifest(false), "0.1.0-alpha", missing, "abc", false); err == nil || !strings.Contains(err.Error(), name+" was not checked") {
@@ -155,10 +156,11 @@ func TestPayloadArtifacts(t *testing.T) {
 func TestCheckModifiedTreeIsDevelopmentOnly(t *testing.T) {
 	modified := func(s map[string]string) { s["vcs.modified"] = "true" }
 	binaries := map[string]executable{
-		"winunitd.exe":       linked(testInfo(modified), "0.1.0-alpha"),
-		"winctl.exe":         linked(testInfo(modified), "0.1.0-alpha"),
-		"winunit-notify.exe": {info: testInfo(modified)},
-		helperKey:            linked(testInfo(modified), "0.1.0-alpha"),
+		"winunitd.exe":        linked(testInfo(modified), "0.1.0-alpha"),
+		"winctl.exe":          linked(testInfo(modified), "0.1.0-alpha"),
+		"winunit-notify.exe":  {info: testInfo(modified)},
+		"winunitd-helper.exe": {info: testInfo(modified)},
+		helperKey:             linked(testInfo(modified), "0.1.0-alpha"),
 	}
 	if _, err := check(testManifest(true), "0.1.0-alpha", binaries, "abc", false); err == nil || !strings.Contains(err.Error(), "development only") {
 		t.Fatalf("modified tree without -development: %v", err)
@@ -285,7 +287,7 @@ func TestRunWithAProducedPayload(t *testing.T) {
 	if err != nil || id.Commit != m.Commit || id.Release != release || id.Admissible == m.Dirty {
 		t.Fatalf("produced payload: %+v %v", id, err)
 	}
-	for name, want := range map[string]bool{"winunitd.exe": true, "winctl.exe": true, "winunit-notify.exe": false} {
+	for name, want := range map[string]bool{"winunitd.exe": true, "winctl.exe": true, "winunit-notify.exe": false, "winunitd-helper.exe": false} {
 		got, ok, err := linkedRelease(filepath.Join(dir, name))
 		if err != nil || ok != want || (want && got != release) {
 			t.Errorf("%s links %q %t %v", name, got, ok, err)

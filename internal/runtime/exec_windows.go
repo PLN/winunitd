@@ -118,11 +118,7 @@ func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*
 	if spec.User != "" {
 		// No err may be declared in this block: the deferred conversion below
 		// must read the launch's returned error.
-		exe, exeErr := os.Executable()
-		if exeErr != nil {
-			return nil, &AccountError{Account: spec.User, Err: exeErr}
-		}
-		accountSpec := AccountSessionSpec{Account: spec.User, Exe: exe, Daemon: l.daemon, Session: spec.UserSession}
+		accountSpec := AccountSessionSpec{Account: spec.User, Daemon: l.daemon, Session: spec.UserSession}
 		var account *AccountSession
 		shared := false
 		if spec.UserLogonOf != nil {
@@ -139,6 +135,9 @@ func (l *winLauncher) createWithSetup(spec StartSpec, openJob func(JobLimits) (*
 		}
 		if !shared {
 			var openErr error
+			if accountSpec.Helper, openErr = findHelper(); openErr != nil {
+				return nil, &AccountError{Account: spec.User, Err: openErr}
+			}
 			account, openErr = setup.openAccount(accountSpec)
 			if openErr != nil {
 				p.account = account

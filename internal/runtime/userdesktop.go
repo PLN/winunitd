@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// UserDesktopHelperFlag is an internal SYSTEM bootstrap mode of the daemon.
-const UserDesktopHelperFlag = "--user-desktop-helper"
-
 // The desktop process is a launch resource, not the user manager's liveness
 // authority. Keep its job and readiness read until cleanup is confirmed.
 type userDesktopLease struct {
