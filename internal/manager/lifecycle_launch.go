@@ -42,9 +42,9 @@ func (e *launchEffect) native() bool {
 type launchResult struct {
 	process   runtime.Process // adopted by this attempt
 	ended     bool            // process is confirmed gone and can be released
-	completed bool            // a oneshot has done its work
+	completed bool            // a oneshot has done its work, or a scheduled task has already ended
 	err       error           // why the start failed
-	detail    string          // err as status shows it
+	detail    string          // err as status shows it, or how a scheduled task ended
 	retry     bool            // Restart= may repeat the attempt
 	kind      core.ExitKind   // what Restart= decides on
 }
@@ -317,13 +317,16 @@ func (m *Manager) repeatable(effect *launchEffect) bool {
 	return rt.invocationUnit != nil && rt.invocationRevision == effect.revision
 }
 
-func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) {
+// recordServiceLaunch reports whether a service or task may be started: only a
+// recorded target is stopped by a shutdown or stop that comes later. A process
+// is checked again when it is adopted.
+func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || !effect.owner.currentLocked(m) {
-		return
-	}
 	rt := effect.owner.record
+	if m.closed || !effect.owner.currentLocked(m) || (native && (rt.stopping || effect.ctx.Err() != nil)) {
+		return false
+	}
 	rt.health, rt.probeFailures = "unknown", 0
 	if native {
 		rt.invocationUnit = effect.unit
@@ -333,6 +336,7 @@ func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) {
 	}
 	interval, burst := startLimitOf(effect.unit)
 	rt.startTimes = core.RecordStart(rt.startTimes, m.now(), interval, burst)
+	return true
 }
 
 func (m *Manager) recordInvocation(effect *launchEffect, invocation, userSID string) {
@@ -451,7 +455,7 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		}
 		return launchDecision{err: errors.Join(errors.New("start canceled"), result.err)}
 	}
-	if result.completed && rt.sessionEnded && !overtaken {
+	if result.completed && !effect.native() && rt.sessionEnded && !overtaken {
 		reason := sessionEndReason(rt.invocationSession)
 		result.err, result.detail = errors.Join(errors.New(reason), result.err), joinDetail(reason, result.detail)
 		result = result.retryable()
@@ -490,7 +494,10 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 	}
 	decision := launchDecision{when: m.now()}
 	rt.startedSeq = m.daemonLog.Seq()
-	if result.completed {
+	if result.completed && effect.native() {
+		rt.noteStarted(decision.when)
+		rt.note(decision.when, result.detail)
+	} else if result.completed {
 		rt.noteEnd(decision.when, endVerb(false), "exit status 0")
 		defer rt.settleEnd(m.now())
 	} else if rt.state != core.Active {
@@ -513,7 +520,7 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 	if effect.native() {
 		m.startNativeProbesLocked()
 	}
-	if result.completed && core.ShouldRestart(svc.Restart, core.ExitSuccess) {
+	if result.completed && !effect.native() && core.ShouldRestart(svc.Restart, core.ExitSuccess) {
 		decision.recovery = m.acceptRecoveryLocked(recoveryRequest{owner: effect.owner, delay: restartDelay(svc)})
 	}
 	return decision

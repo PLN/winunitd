@@ -101,8 +101,11 @@ func (m *Manager) performLaunch(effect *launchEffect) launchResult {
 		return launchResult{}
 	}
 	native := effect.native()
-	m.recordServiceLaunch(effect, native)
+	recorded := m.recordServiceLaunch(effect, native)
 	if native {
+		if !recorded {
+			return reportLaunch(errors.New("start superseded before activation"))
+		}
 		if u.Service.Type == unit.TypeSCM {
 			return m.startSCM(effect.ctx, u)
 		}

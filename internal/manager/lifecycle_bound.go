@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -173,8 +174,32 @@ func (m *Manager) runBoundStops() {
 	}
 }
 
+// lockBoundMember waits for the unit gate, but at a shutdown not for a start that
+// is still inside the OS: Close waits for the bound stops. The shutdown pass
+// marks such a start, unless it ended before it came to this unit.
+func (m *Manager) lockBoundMember(ctx context.Context, member boundStopMember) (func(), error) {
+	name, rt := member.owner.name, member.owner.record
+	for {
+		m.mu.Lock()
+		closed, abandoned := m.closed, rt.launchAbandoned && rt.proc == nil
+		m.mu.Unlock()
+		if abandoned {
+			return nil, errors.New(ErrLaunchPending.Error()) // see stopUnitForShutdown
+		}
+		step, cancel := m.clockTimeout(ctx, closeLaunchGrace)
+		unlock, err := m.ops.lockContext(step, name)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return unlock, err
+		}
+		if closed {
+			m.abandonLaunchInFlight(name) // seen above
+		}
+	}
+}
+
 func (m *Manager) stopBoundMember(ctx context.Context, member boundStopMember) error {
-	unlock, err := m.ops.lockContext(ctx, member.owner.name)
+	unlock, err := m.lockBoundMember(ctx, member)
 	if err != nil {
 		return err
 	}

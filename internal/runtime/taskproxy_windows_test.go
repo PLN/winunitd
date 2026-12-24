@@ -11,7 +11,8 @@ import (
 )
 
 func TestTaskProxyThrowawayTask(t *testing.T) {
-	name := installThrowawayTask(t)
+	exe, args := ThrowawayKeepAliveExec()
+	name := installThrowawayTask(t, exe, args)
 	ts := DefaultTaskScheduler()
 	ctx := context.Background()
 
@@ -56,6 +57,37 @@ func TestTaskProxyThrowawayTask(t *testing.T) {
 	}
 }
 
+// What Windows shows of a run that is over is all a start has to go by when the
+// task ended between two looks.
+func TestTaskProxyLastRun(t *testing.T) {
+	name := installThrowawayTask(t, `C:\Windows\System32\cmd.exe`, "/d /c exit 3")
+	look := func() (run taskRun) {
+		t.Helper()
+		if err := withRegisteredTask(context.Background(), name, func(task taskObject) error {
+			var err error
+			run, err = task.lastRun()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	if run := look(); run.result != schedSTaskHasNotRun {
+		t.Fatalf("before the first run: %s", run)
+	}
+	asked := taskWallClock(time.Now())
+	if _, err := DefaultTaskScheduler().Start(context.Background(), name, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	run := look()
+	for deadline := time.Now().Add(10 * time.Second); !run.ended() && time.Now().Before(deadline); run = look() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if late := run.at.Sub(asked); run.result != 3 || late < 0 || late > 10*time.Second {
+		t.Fatalf("run requested at %s: %s", asked, run)
+	}
+}
+
 func TestTaskProxyMissingTask(t *testing.T) {
 	_, err := DefaultTaskScheduler().Query(`\WinUnitdTS1\no-such-task-ts1`)
 	if err == nil {
@@ -67,9 +99,8 @@ func TestTaskProxyMissingTask(t *testing.T) {
 	}
 }
 
-func installThrowawayTask(t *testing.T) string {
+func installThrowawayTask(t *testing.T, exe, args string) string {
 	t.Helper()
-	exe, args := ThrowawayKeepAliveExec()
 	folder := "WinUnitdTS1"
 	name := fmt.Sprintf("wu-ts1-%d-%d", os.Getpid(), time.Now().UnixNano()%1e9)
 	full, err := RegisterThrowawayTask(folder, name, exe, args)
