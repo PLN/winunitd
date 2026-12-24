@@ -407,20 +407,6 @@ func TestUnitHistoryOfAWatchdogStopInALoop(t *testing.T) {
 	}
 }
 
-// Windows tells the code of a process only after its end has been waited for,
-// which is later than a failed start sees that it has gone.
-func TestUnitHistoryKnowsTheCodeOfAnEarlyExit(t *testing.T) {
-	m := managerWith(t, nil, map[string]string{
-		"work.service": "[Service]\nType=notify\nExecStart=" + os.Getenv("ComSpec") + " /d /c exit 42\nTimeoutStartSec=30s\n",
-	})
-	if _, err := m.Start(context.Background(), "work"); err == nil {
-		t.Fatal("the start succeeded")
-	}
-	if st := unitStatus(t, m); st.LastExitCode == nil || *st.LastExitCode != 42 {
-		t.Fatalf("last exit: %+v", st)
-	}
-}
-
 // A process that could not be ended has not ended. Its exit is told once, when
 // it comes, and the retry of the cleanup tells no second end.
 func TestUnitHistoryOfAProcessThatCouldNotBeEnded(t *testing.T) {

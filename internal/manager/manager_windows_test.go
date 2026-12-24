@@ -1667,3 +1667,17 @@ func requireLoadedWatchdog(t *testing.T, m *Manager, name string, mode unit.Watc
 		t.Fatalf("WatchdogAddr = %q, want %q", svc.WatchdogAddr, addr)
 	}
 }
+
+// Windows tells the code of a process only after its end has been waited for,
+// which is later than a failed start sees that it has gone.
+func TestUnitHistoryKnowsTheCodeOfAnEarlyExit(t *testing.T) {
+	m := managerWith(t, nil, map[string]string{
+		"work.service": "[Service]\nType=notify\nExecStart=" + os.Getenv("ComSpec") + " /d /c exit 42\nTimeoutStartSec=30s\n",
+	})
+	if _, err := m.Start(context.Background(), "work"); err == nil {
+		t.Fatal("the start succeeded")
+	}
+	if st := unitStatus(t, m); st.LastExitCode == nil || *st.LastExitCode != 42 {
+		t.Fatalf("last exit: %+v", st)
+	}
+}
