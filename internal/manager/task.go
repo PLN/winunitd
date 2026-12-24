@@ -2,12 +2,14 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/unit"
 )
 
@@ -72,8 +74,15 @@ func (m *Manager) startTask(ctx context.Context, u *unit.Unit) launchResult {
 	timeout := taskStartTimeout(svc)
 	ctx, cancel := m.clockTimeout(ctx, timeout)
 	defer cancel()
-	if _, err := m.tasks.Start(ctx, svc.TaskName, timeout); err != nil {
+	st, err := m.tasks.Start(ctx, svc.TaskName, timeout)
+	var accepted *runtime.TaskAcceptedError
+	switch {
+	case errors.As(err, &accepted):
+		return reportLaunch(err) // a restart could run the task twice
+	case err != nil:
 		return reportLaunch(err).retryable()
+	case st.ActiveState() == core.Inactive.String():
+		return launchResult{completed: true, detail: fmt.Sprintf("the scheduled task ended with result 0x%08X", st.LastResult)}
 	}
 	return launchResult{}
 }
