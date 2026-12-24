@@ -101,3 +101,13 @@ describe the details. No unit file has to change.
 - Otherwise support and limitations remain as documented for
   [0.6.4](https://github.com/PLN/winunitd/blob/v0.6.5/docs/RELEASE-NOTES-0.6.4.md#limits).
   Signing remains deferred.
+
+## Qualification
+
+On a Windows 11 lab machine, eight active units and the unit of a lingering user
+came through the upgrade from 0.6.4, a repeat install, a restart with bad unit
+files and a cold boot, and each `ExecStop=` ran once every time. An upgrade that
+failed at its very end put 0.6.4 back with all units running, and 0.6.0 as well.
+With real sign-ins, users' managers stopped in order for a service stop,
+maintenance and `disable-linger`, a sign-out left no process behind, and a boot
+timer ran once per Windows boot.
