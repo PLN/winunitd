@@ -203,3 +203,73 @@ func TestMaintenanceRecordsAForcedUserManager(t *testing.T) {
 		t.Fatalf("unconfirmed end: %v", err)
 	}
 }
+
+// #66: a logon or creation that Windows does not return from holds a shutdown
+// for the grace only, and is named once. A manager that is still in its orderly
+// stop by then is no such launch: it is waited for and does not fail the stop.
+func TestShutdownGivesUpOnLaunchesThatDoNotReturn(t *testing.T) {
+	const limit = closeLaunchGrace + time.Second
+	const sidC = "S-1-5-21-1-2-3-1003"
+	h, _, _ := testUserHost(t, map[uint32]string{1: testSIDA, 2: testSIDB, 4: sidC}, nil)
+	h.cfg.StopLimit = limit
+	query := h.cfg.QueryToken
+	release, entered := make(chan struct{}), make(chan struct{}, 2)
+	h.cfg.QueryToken = func(id uint32) (*runtime.UserToken, error) {
+		if id == 7 {
+			entered <- struct{}{}
+			<-release
+		}
+		return query(id)
+	}
+	stopping, late, quick := newStoppable(testSIDB, true), newStoppable(testSIDA, false), newStoppable(sidC, false)
+	h.cfg.Start = func(spec runtime.UserManagerSpec) (runtime.UserManagerProc, error) {
+		switch spec.SID {
+		case testSIDB:
+			return stopping, nil
+		case sidC:
+			return quick, nil
+		}
+		entered <- struct{}{}
+		<-release
+		return late, nil
+	}
+	h.Logon(2)
+	h.Logon(4)
+	h.dispatchLogon(1, true)
+	h.dispatchLogon(7, true)
+	awaitNativeWork(t, entered)
+	awaitNativeWork(t, entered)
+	started := time.Now()
+	err := h.Shutdown(context.Background())
+	if took := time.Since(started); took < limit || took > limit+2*time.Second {
+		t.Errorf("shutdown took %v, want about %v", took, limit)
+	}
+	want := "user logon of session 7: launch did not return\nuser manager " + testSIDA + ": launch did not return"
+	if !errors.Is(err, ErrLaunchPending) || err.Error() != want {
+		t.Errorf("error %v", err)
+	}
+	if stopping.kills.Load() != 1 || quick.aliveAtKill.Load() || quick.kills.Load() != 1 {
+		t.Error("the other managers were not stopped")
+	}
+	close(release)
+	waitCond(t, func() bool { return h.NativeWorkCount() == 0 })
+	if late.asked.Load() != 0 || late.kills.Load() != 1 || h.ManagerCount() != 0 {
+		t.Errorf("late launch: asked %d, cleanups %d", late.asked.Load(), late.kills.Load())
+	}
+	if err := h.Shutdown(context.Background()); err != nil {
+		t.Errorf("retry: %v", err)
+	}
+}
+
+// A session enumeration that hangs cannot start anything after the seal.
+func TestShutdownGivesUpOnAnEnumerationThatHangs(t *testing.T) {
+	h, _, _ := testUserHost(t, nil, nil)
+	release, entered := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	h.cfg.Sessions = func() ([]uint32, error) { close(entered); <-release; return nil, nil }
+	h.scheduleReconcile()
+	awaitNativeWork(t, entered)
+	if err := h.Shutdown(context.Background()); err == nil || errors.Is(err, ErrLaunchPending) || err.Error() != "session enumeration did not return" {
+		t.Fatalf("shutdown: %v", err)
+	}
+}

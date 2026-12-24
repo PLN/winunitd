@@ -226,7 +226,7 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 	release := sync.OnceFunc(func() { _ = h.finishNativeUserWork(work, nil) })
 	defer release()
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), time.Second)
-	if err := h.cleanupNativeUserWork(cleanupCtx, false); err != nil {
+	if err := h.cleanupNativeUserWork(cleanupCtx); err != nil {
 		h.cfg.Logf("retry user token cleanup: %v", err)
 	}
 	cancelCleanup()
@@ -341,6 +341,7 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 	}
 	revision := h.admissionRevision
 	policy := h.admission
+	work.launching = fmt.Sprintf("user logon of session %d", sessionID)
 	h.mu.Unlock()
 	origin := userSessionOrigin{session: sessionID, request: request, revision: revision}
 	var err error
@@ -393,7 +394,7 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 
 	// From here on the session and the policy decide, not the request: a later
 	// event for the same user must not end a start that is still wanted.
-	if err := h.ensureRunning(sid, tok, func() bool { return h.startWantedLocked(work) }); err != nil {
+	if err := h.ensureRunning(work, tok); err != nil {
 		h.cfg.Logf("start user manager %s: %v", sid, err)
 		return
 	}
@@ -600,7 +601,7 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 	delayed := inst != nil && inst.proc == nil && now.Before(inst.nextStart)
 	starting := h.startingLocked(rec.SID)
 	if !starting {
-		work.sid = rec.SID
+		work.sid, work.launching = rec.SID, "user manager "+rec.SID
 	}
 	h.mu.Unlock()
 	if !present || current != rec {
@@ -614,6 +615,7 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 	}
 	var err error
 	tok, err = h.cfg.LingerToken(rec)
+	h.setLaunching(work, "")
 	if err != nil {
 		h.recordLingerTokenFailure(work, err)
 		return err
@@ -623,11 +625,12 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 			h.cfg.Logf("linger token for %s via %s", rec.SID, tok.Source)
 		}
 	}
-	return h.ensureRunning(rec.SID, tok, func() bool { return h.startWantedLocked(work) })
+	return h.ensureRunning(work, tok)
 }
 
-// stillWanted is evaluated only while h.mu is held.
-func (h *UserHost) ensureRunning(sid string, tok *runtime.UserToken, stillWanted func() bool) error {
+func (h *UserHost) ensureRunning(work *userNativeWork, tok *runtime.UserToken) error {
+	sid := work.sid
+	stillWanted := func() bool { return h.startWantedLocked(work) } // only under h.mu
 	unlock, available := h.ops.tryLock(sid)
 	if !available {
 		return protocol.ErrBusy()
@@ -649,6 +652,8 @@ func (h *UserHost) ensureRunning(sid string, tok *runtime.UserToken, stillWanted
 		}
 	}
 	mode, session := userLaunchMode(tok)
+	h.setLaunching(work, "user manager "+sid)
+	defer h.setLaunching(work, "")
 	inst, err = h.acceptUserLaunch(sid, mode, session, stillWanted)
 	if err != nil {
 		return err
@@ -659,6 +664,7 @@ func (h *UserHost) ensureRunning(sid string, tok *runtime.UserToken, stillWanted
 		LoadProfile: true,
 	}
 	proc, err := h.cfg.Start(spec)
+	h.setLaunching(work, "")
 	superseded := h.applyUserLaunch(sid, inst, proc, err, stillWanted)
 	if err != nil {
 		return err

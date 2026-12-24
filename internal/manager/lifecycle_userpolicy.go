@@ -115,7 +115,7 @@ func (h *UserHost) acceptSessionIdentity(origin userSessionOrigin, sid string, p
 		h.forgetSessionLocked(origin.session)
 	}
 	h.sessions[origin.session] = sid
-	work.sid, work.probed = sid, probed
+	work.sid, work.probed, work.launching = sid, probed, ""
 	return true, nil
 }
 

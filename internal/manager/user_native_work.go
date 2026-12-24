@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -29,6 +31,10 @@ const (
 	userWorkRevocation
 )
 
+func (c userWorkClass) String() string {
+	return [...]string{"user logon", "session enumeration", "user admission policy", "linger scan", "linger change"}[c]
+}
+
 type userNativeWork struct {
 	done  chan struct{}
 	class userWorkClass
@@ -37,6 +43,9 @@ type userNativeWork struct {
 	// the session or the linger grant it was accepted for. All under h.mu.
 	sid               string
 	probed, withdrawn bool
+	// launching names the logon or process creation that Windows has not
+	// returned from, empty when there is none. Under h.mu.
+	launching string
 	// token is set under h.mu only after the worker's first close fails.
 	token *runtime.UserToken
 }
@@ -148,15 +157,63 @@ func (h *UserHost) finishNativeUserWork(w *userNativeWork, token *runtime.UserTo
 	return err
 }
 
-// Admission is closed before this snapshot. Unknown-SID lookups cannot escape
-// shutdown merely because they have not published a user-manager instance yet.
-func (h *UserHost) drainNativeUserWork(ctx context.Context) error {
-	return h.cleanupNativeUserWork(ctx, true)
+func (h *UserHost) setLaunching(w *userNativeWork, what string) {
+	h.mu.Lock()
+	w.launching = what
+	h.mu.Unlock()
 }
 
-// Reconciliation retries completed failures without waiting for live lookups.
-// Both paths join the same close attempt, including after a caller times out.
-func (h *UserHost) cleanupNativeUserWork(ctx context.Context, drain bool) error {
+// leftBehind is the error for work that is still inside Windows, or nil. A
+// logon or creation that returns after the seal starts nothing any more, but it
+// may already have made a process: the daemon job then has to stay open.
+func (h *UserHost) leftBehind(w *userNativeWork) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case w.launching != "":
+		return fmt.Errorf("%s: %w", w.launching, ErrLaunchPending)
+	case w.sid != "":
+		return nil // it is ending what it started
+	case w.class == userWorkAdmission: // neither a logon nor a start
+		return errors.New("linger change did not return")
+	default:
+		return errors.New(w.class.String() + " did not return")
+	}
+}
+
+// drainNativeUserWork waits for all work accepted before the seal, also for a
+// lookup whose user is not known yet. It does not wait longer than grace for a
+// call that Windows does not return from, and reports it.
+func (h *UserHost) drainNativeUserWork(ctx, grace context.Context, record func(error)) {
+	h.mu.Lock()
+	work := slices.Collect(maps.Keys(h.nativeWork))
+	h.mu.Unlock()
+	for _, w := range work {
+		select {
+		case <-w.done:
+			continue
+		case <-grace.Done():
+		}
+		if ctx.Err() == nil {
+			if err := h.leftBehind(w); err != nil {
+				record(err)
+				continue
+			}
+		}
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			record(ctx.Err())
+			return
+		}
+	}
+	record(h.cleanupNativeUserWork(ctx))
+}
+
+// cleanupNativeUserWork retries tokens that failed to close, without waiting
+// for live lookups. Callers join the same close attempt, including after one
+// times out.
+func (h *UserHost) cleanupNativeUserWork(ctx context.Context) error {
 	h.mu.Lock()
 	work := make([]*userNativeWork, 0, len(h.nativeWork))
 	for w := range h.nativeWork {
@@ -165,17 +222,10 @@ func (h *UserHost) cleanupNativeUserWork(ctx context.Context, drain bool) error 
 	h.mu.Unlock()
 	var result error
 	for _, w := range work {
-		if !drain {
-			select {
-			case <-w.done:
-			default:
-				continue
-			}
-		}
 		select {
 		case <-w.done:
-		case <-ctx.Done():
-			return errors.Join(result, ctx.Err())
+		default:
+			continue
 		}
 		err := h.stops.wait(ctx, timers.DefaultClock(), stopKey{userWork: w}, 0, func() error {
 			h.mu.Lock()
