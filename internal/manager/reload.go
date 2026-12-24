@@ -93,7 +93,7 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 	if len(journalNames) > maxManagedUnits {
 		return reject(errors.New("configuration exceeds 1024 units including builtins"))
 	}
-	unusable := unusableUnits(loaded, skipped)
+	unusable, idle := unusableUnits(loaded, skipped)
 	// Lifecycle work continues during planning. Retry a bounded number of times
 	// if ownership changed; never publish a graph missing newly retained units.
 	for attempt := 0; attempt < 3; attempt++ {
@@ -112,7 +112,7 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 		g, buildErr := build(withEnabledWants(graphUnits, links))
 		var boot *core.Graph
 		if buildErr == nil {
-			boot, buildErr = buildBootGraph(build, g, loaded, unusable, links)
+			boot, buildErr = buildBootGraph(g, loaded, unusable, links)
 		}
 		cycle := ""
 		if buildErr == nil {
@@ -148,7 +148,7 @@ func (m *Manager) reloadWithBuilder(build func([]*unit.Unit) (*core.Graph, error
 			known[issue.Unit] = issue.Reason
 		}
 		dropped := m.replaceLocked(loaded, g, links)
-		m.bootGraph, m.skipped, m.unusable, m.configError = boot, skipped, unusable, ""
+		m.bootGraph, m.skipped, m.unusable, m.idle, m.configError = boot, skipped, unusable, idle, ""
 		issues := m.configIssuesLocked()
 		result.ConfigRevision = m.configRevision
 		m.mu.Unlock()

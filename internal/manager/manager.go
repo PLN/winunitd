@@ -43,6 +43,7 @@ type Manager struct {
 	bootGraph            *core.Graph            // graph without the unusable units
 	skipped              map[string]skippedUnit // files the first load left out; replaced, never modified
 	unusable             map[string]string      // loaded units that miss a unit they need, with the reason
+	idle                 map[string]string      // loaded timers and watches whose service cannot start, likewise
 	configError          string                 // why the last load or reload was not accepted
 	loadAttempted        bool                   // guarded by configMu
 	closed               bool
@@ -603,7 +604,7 @@ func (m *Manager) overlayDaemonLog(ms *protocol.MachineStatus) {
 
 func (m *Manager) machineLocked() *protocol.MachineStatus {
 	ms := &protocol.MachineStatus{State: "running", ConfigRevision: m.configRevision, NativeProbes: len(m.nativeProbes), AdmissionHold: m.cfg.AdmissionHold, ConfigError: m.configError}
-	if m.configError != "" || len(m.skipped) != 0 || len(m.unusable) != 0 {
+	if m.configError != "" || len(m.skipped) != 0 || len(m.unusable) != 0 || len(m.idle) != 0 {
 		ms.State = "degraded"
 	}
 	for name, rt := range m.units {
@@ -796,7 +797,9 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 		m.mu.Unlock()
 		return nil, protocol.ErrFailed("no units loaded")
 	}
-	if origin == nil && !restart {
+	// A boot that leaves units out has another result than an explicit start.
+	shared := origin == nil && !restart && g == m.graph
+	if shared {
 		if flight := m.startFlights[name]; flight != nil && flight.record == m.units[name] && flight.stopEpoch == flight.record.stopEpoch && flight.revision == m.configRevision {
 			m.mu.Unlock()
 			return flight.wait(ctx)
@@ -863,7 +866,7 @@ func (m *Manager) startOperation(ctx context.Context, name string, origin activa
 	}
 	operationID := m.beginOperationLocked(name, action, origin, members)
 	flight := &startFlight{id: operationID, record: m.units[name], stopEpoch: m.units[name].stopEpoch, revision: m.configRevision, done: make(chan struct{})}
-	if origin == nil && !restart {
+	if shared {
 		if m.startFlights == nil {
 			m.startFlights = make(map[string]*startFlight)
 		}

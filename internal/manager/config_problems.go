@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	// maxConfigReasonBytes and maxConfigIssues keep status within one RPC
-	// message, also when every one of 1024 unit files is wrong.
-	maxConfigReasonBytes = 512
+	// maxConfigReasonBytes and maxConfigIssues keep status and list-units
+	// within one RPC message, also when every one of 1024 unit files is wrong.
+	maxConfigReasonBytes = 192
 	maxConfigIssues      = 128
 	// maxConfigWarnings is how many units one load records in the daemon log
 	// before a single record counts the rest; its queue holds 32.
@@ -75,12 +75,14 @@ func dropOrderingCycles(files []*unit.Unit, userScope bool, skipped map[string]s
 
 // unusableUnits returns the loaded units that cannot run because a unit they
 // need is absent, with the reason. They stay loaded; boot leaves them out.
-func unusableUnits(units []*unit.Unit, skipped map[string]skippedUnit) map[string]string {
+// Idle are the timers and watches whose service cannot start. Boot arms them
+// as before, so that they work once the service is repaired.
+func unusableUnits(units []*unit.Unit, skipped map[string]skippedUnit) (unusable, idle map[string]string) {
 	loaded := make(map[string]bool, len(units))
 	for _, u := range units {
 		loaded[core.NormalizeName(u.Name)] = true
 	}
-	unusable := make(map[string]string)
+	unusable, idle = make(map[string]string), make(map[string]string)
 	why := func(verb string, names []string) string {
 		for _, name := range names {
 			name = core.NormalizeName(name)
@@ -108,16 +110,19 @@ func unusableUnits(units []*unit.Unit, skipped map[string]skippedUnit) map[strin
 			if reason == "" {
 				reason = why("binds to", u.BindsTo)
 			}
-			if reason == "" {
-				reason = why("activates", activatedUnits(u))
-			}
 			if reason != "" {
 				unusable[name] = reason
 				changed = true
 			}
 		}
 	}
-	return unusable
+	for _, u := range units {
+		name := core.NormalizeName(u.Name)
+		if reason := why("activates", activatedUnits(u)); reason != "" && unusable[name] == "" {
+			idle[name] = reason
+		}
+	}
+	return unusable, idle
 }
 
 func activatedUnits(u *unit.Unit) []string {
@@ -133,8 +138,9 @@ func activatedUnits(u *unit.Unit) []string {
 // buildBootGraph is the graph boot plans against: without the unusable units,
 // so a Wants= or enablement of one cannot fail the whole plan. Everything that
 // requires an unusable unit is unusable itself, so only weak edges are lost.
-func buildBootGraph(build func([]*unit.Unit) (*core.Graph, error), full *core.Graph, units []*unit.Unit, unusable map[string]string, links map[string][]string) (*core.Graph, error) {
-	if len(unusable) == 0 {
+// Removed units that the full graph keeps while they run are not in units.
+func buildBootGraph(full *core.Graph, units []*unit.Unit, unusable map[string]string, links map[string][]string) (*core.Graph, error) {
+	if len(unusable) == 0 && len(full.Names()) == len(units) {
 		return full, nil
 	}
 	var usable []*unit.Unit
@@ -143,7 +149,7 @@ func buildBootGraph(build func([]*unit.Unit) (*core.Graph, error), full *core.Gr
 			usable = append(usable, u)
 		}
 	}
-	return build(withEnabledWants(usable, links))
+	return core.Build(withEnabledWants(usable, links))
 }
 
 // rejectConfig records why a load or reload was not accepted. The previous
@@ -179,12 +185,14 @@ func rejectedReason(bad map[string]skippedUnit) string {
 
 // configIssuesLocked lists every unit with a configuration problem by name.
 func (m *Manager) configIssuesLocked() []protocol.ConfigIssue {
-	issues := make([]protocol.ConfigIssue, 0, len(m.skipped)+len(m.unusable))
+	issues := make([]protocol.ConfigIssue, 0, len(m.skipped)+len(m.unusable)+len(m.idle))
 	for name, s := range m.skipped {
 		issues = append(issues, protocol.ConfigIssue{Unit: name, Reason: s.reason})
 	}
-	for name, reason := range m.unusable {
-		issues = append(issues, protocol.ConfigIssue{Unit: name, Reason: reason})
+	for _, loaded := range []map[string]string{m.unusable, m.idle} {
+		for name, reason := range loaded {
+			issues = append(issues, protocol.ConfigIssue{Unit: name, Reason: reason})
+		}
 	}
 	sort.Slice(issues, func(i, j int) bool { return issues[i].Unit < issues[j].Unit })
 	return issues
@@ -194,7 +202,10 @@ func (m *Manager) configProblemLocked(name string) string {
 	if s, ok := m.skipped[name]; ok {
 		return s.reason
 	}
-	return m.unusable[name]
+	if reason := m.unusable[name]; reason != "" {
+		return reason
+	}
+	return m.idle[name]
 }
 
 // skippedStatusLocked is the status row of a unit that has no runtime record.

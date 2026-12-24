@@ -257,7 +257,7 @@ func (m *Manager) rebuildGraphWithLinks(links map[string][]string, build func([]
 	if err != nil {
 		return err
 	}
-	boot, err := buildBootGraph(build, g, loaded, unusable, links)
+	boot, err := buildBootGraph(g, loaded, unusable, links)
 	if err != nil {
 		return err
 	}

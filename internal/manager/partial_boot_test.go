@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/protocol"
@@ -75,21 +76,22 @@ func issueReasons(ms *protocol.MachineStatus) map[string]string {
 
 func TestBootStartsEveryUnitThatCanRun(t *testing.T) {
 	files := map[string]string{
-		"good.service":       plainService,
-		"typo.service":       "[Service]\nExecStrat=C:\\Tools\\typo.exe\n",
-		"loop-a.service":     "[Unit]\nAfter=loop-b.service\n" + plainService,
-		"loop-b.service":     "[Unit]\nAfter=loop-a.service loop-c.service\n" + plainService,
-		"loop-c.service":     "[Unit]\nAfter=loop-b.service\n" + plainService,
-		"after-loop.service": "[Unit]\nAfter=loop-a.service\n" + plainService,
-		"weak.service":       "[Unit]\nWants=typo.service chain.service\nAfter=typo.service\n" + plainService,
-		"chain.service":      "[Unit]\nRequires=link.service\n" + plainService,
-		"link.service":       "[Unit]\nBindsTo=gone.service\n" + plainService,
-		"needs-typo.service": "[Unit]\nRequires=typo.service\n" + plainService,
-		"typo.timer":         "[Timer]\nOnBootSec=1h\n",
+		"good.service":        plainService,
+		"typo.service":        "[Service]\nExecStrat=C:\\Tools\\typo.exe\n",
+		"loop-a.service":      "[Unit]\nAfter=loop-b.service\n" + plainService,
+		"loop-b.service":      "[Unit]\nAfter=loop-a.service loop-c.service\n" + plainService,
+		"loop-c.service":      "[Unit]\nAfter=loop-b.service\n" + plainService,
+		"after-loop.service":  "[Unit]\nAfter=loop-a.service\n" + plainService,
+		"weak.service":        "[Unit]\nWants=typo.service chain.service\nAfter=typo.service\n" + plainService,
+		"chain.service":       "[Unit]\nRequires=link.service\n" + plainService,
+		"link.service":        "[Unit]\nBindsTo=gone.service\n" + plainService,
+		"needs-typo.service":  "[Unit]\nRequires=typo.service\n" + plainService,
+		"typo.timer":          "[Timer]\nOnBootSec=1h\n",
+		"needs-timer.service": "[Unit]\nRequires=typo.timer\n" + plainService,
 	}
 	m, launch := startedManager(t, files, slices.Collect(maps.Keys(files))...)
 
-	if got, want := startedUnits(launch), []string{"after-loop.service", "good.service", "weak.service"}; !slices.Equal(got, want) {
+	if got, want := startedUnits(launch), []string{"after-loop.service", "good.service", "needs-timer.service", "weak.service"}; !slices.Equal(got, want) {
 		t.Fatalf("started %v, want %v", got, want)
 	}
 	const typo = `unknown directive "ExecStrat" in section [Service] at line 2 (and 1 more error)`
@@ -106,6 +108,10 @@ func TestBootStartsEveryUnitThatCanRun(t *testing.T) {
 	ms := machineStatus(t, m)
 	if got := issueReasons(ms); ms.State != "degraded" || !maps.Equal(got, want) {
 		t.Fatalf("state %s, issues %v", ms.State, got)
+	}
+	// As before, a timer without a usable service is armed; it is only reported.
+	if st, err := m.Status("typo.timer"); err != nil || st.Unit.ActiveState != "active" {
+		t.Fatalf("timer: %+v, %v", st, err)
 	}
 	list, err := m.ListUnits()
 	if err != nil {
@@ -163,7 +169,7 @@ func TestBootStartsEveryUnitThatCanRun(t *testing.T) {
 	if ms = machineStatus(t, m); ms.State != "running" || ms.ConfigError != "" || len(ms.ConfigIssues) != 0 {
 		t.Fatalf("after repair: %+v", ms)
 	}
-	if got := startedUnits(launch); len(got) != 3 {
+	if got := startedUnits(launch); len(got) != 4 {
 		t.Fatalf("reload started units: %v", got)
 	}
 	if _, err := m.Start(context.Background(), "chain"); err != nil {
@@ -262,6 +268,79 @@ func TestGraphicalSessionStartsWithoutUnusableUnit(t *testing.T) {
 	}
 	if got := startedUnits(launch); !slices.Equal(got, []string{"good.service"}) {
 		t.Fatalf("started %v", got)
+	}
+}
+
+// A removed unit stays in the full graph while it runs. Its Wants= and
+// Requires= must not take part in the next graphical session.
+func TestGraphicalSessionIgnoresRemovedRunningUnit(t *testing.T) {
+	const wanted = "[Install]\nWantedBy=graphical-session.target\n" + plainService
+	signedIn := true
+	m, launch := userTestManager(t, func() bool { return signedIn }, map[string]string{
+		"good.service":   wanted,
+		"old.service":    "[Unit]\nRequires=prepare.target\n" + wanted,
+		"prepare.target": "[Unit]\nDescription=Prepare\n",
+	})
+	for _, name := range []string{"good", "old"} {
+		if _, err := m.Enable(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, signedIn = range []bool{true, false} {
+		if err := m.SyncGraphicalSession(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Stop("good"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stop("prepare.target"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"old.service", "prepare.target"} {
+		if err := os.Remove(filepath.Join(m.cfg.UnitsDir(), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(launch.specs())
+	if _, err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	signedIn = true
+	if err := m.SyncGraphicalSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if specs := launch.specs()[before:]; len(specs) != 1 || specs[0].Unit != "good.service" {
+		t.Fatalf("started %+v", specs)
+	}
+}
+
+// An explicit start must not report the success of a boot that left units out.
+func TestExplicitStartDoesNotJoinPartialBoot(t *testing.T) {
+	adapter := &pausedReloadSCM{SCM: newFakeSCM("example-worker"), entered: make(chan struct{}), release: make(chan struct{})}
+	m := managerWithSCM(t, &fakeLauncher{}, adapter, map[string]string{
+		DefaultTarget:  "[Unit]\nWants=slow.service app.service\n",
+		"slow.service": "[Service]\nType=scm\nServiceName=example-worker\n",
+		"app.service":  "[Unit]\nRequires=db.service\n" + plainService,
+	})
+	booted := make(chan error, 1)
+	go func() { _, err := m.Boot(context.Background()); booted <- err }()
+	select {
+	case <-adapter.entered:
+	case <-time.After(2 * time.Second):
+		t.Error("boot did not start the slow unit")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := m.Start(ctx, DefaultTarget); err == nil || !strings.Contains(err.Error(), "db.service") {
+		t.Errorf("explicit start during boot: %v", err)
+	}
+	close(adapter.release)
+	if err := <-booted; err != nil {
+		t.Fatalf("boot: %v", err)
 	}
 }
 
