@@ -2,6 +2,8 @@ package manager
 
 import (
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/PLN/winunitd/internal/core"
 	"github.com/PLN/winunitd/internal/timers"
@@ -11,6 +13,8 @@ import (
 type timerArm struct {
 	token    uint64
 	revision string
+	failure  string // why the last activation failed, until the next success
+	failedAt time.Time
 }
 
 // Timer admission changes only in these serialized decisions. Engine arm/disarm
@@ -25,12 +29,33 @@ func (m *Manager) acceptTimerArmLocked(u *unit.Unit, revision string) error {
 	if len(spec.OnCalendar) > timers.MaxCalendarExpressions {
 		return fmt.Errorf("timer exceeds %d OnCalendar expressions", timers.MaxCalendarExpressions)
 	}
+	if target := m.units[core.NormalizeName(spec.Unit)]; target != nil {
+		spec.UnitActiveAt = target.lastActive
+	}
 	token := m.engine.Arm(spec)
 	if token == 0 {
 		return fmt.Errorf("timer arm capacity %d exhausted or scheduler stopped", timers.MaxArmedTimers)
 	}
 	rt.timer = &timerArm{token: token, revision: revision}
 	return nil
+}
+
+// noteActivation keeps the outcome of an activation on the arm that asked for
+// it. A stop or a new arm in the meantime has no use for it.
+func (m *Manager) noteActivation(event timers.Fire, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.units[event.Name]
+	if rt == nil || rt.timer == nil || rt.timer.token != event.Token {
+		return
+	}
+	if err == nil {
+		rt.timer.failure, rt.timer.failedAt = "", time.Time{}
+		return
+	}
+	reason := strings.ReplaceAll(waitFailMessage(err), "\n", "; ")
+	rt.timer.failure, rt.timer.failedAt = cutText(reason, maxExitReason), m.now()
+	rt.note(rt.timer.failedAt, "activation of "+event.Unit+" failed: "+reason)
 }
 
 func (m *Manager) disarmTimer(owner runtimeIdentity) {

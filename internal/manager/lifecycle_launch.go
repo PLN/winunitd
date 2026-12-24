@@ -513,6 +513,7 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 	if svc == nil {
 		return decision
 	}
+	rt.lastActive = decision.when // finishLaunch tells the armed timers
 	if svc.WaitsForReadiness() {
 		rt.health = "ready"
 	}

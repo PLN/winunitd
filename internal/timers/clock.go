@@ -25,9 +25,13 @@ type Timer interface {
 //
 // SinceStart, if set, is monotonic time since this winunitd instance
 // started (OnStartupSec). Nil means now.Sub(Startup) (wall).
+//
+// BootID tells one machine boot from another. It is constant for the time that
+// SinceBoot counts; 0 means unknown.
 type Clock struct {
 	Now        func() time.Time
 	SinceBoot  func() time.Duration
+	BootID     uint32
 	SinceStart func() time.Duration
 	Startup    time.Time
 	NewTimer   func(d time.Duration) Timer
@@ -42,6 +46,7 @@ func DefaultClock() Clock {
 	return Clock{
 		Now:       time.Now,
 		SinceBoot: platformSinceBoot,
+		BootID:    platformBootID(),
 		SinceStart: func() time.Duration {
 			d := platformSinceBoot() - boot0
 			if d < 0 {
