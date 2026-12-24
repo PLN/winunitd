@@ -296,12 +296,13 @@ func (m *Manager) applyPreviousCleanup(effect *launchEffect, err error) bool {
 }
 
 // repeatable reports whether an automatic restart would run the same definition
-// as this attempt, which has not recorded its invocation yet.
+// as this attempt, which has not recorded its invocation yet. After a stop the
+// unit has none, and a restart would run whatever a reload has brought by then.
 func (m *Manager) repeatable(effect *launchEffect) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := effect.owner.record
-	return rt.invocationUnit == nil || rt.invocationRevision == effect.revision
+	return rt.invocationUnit != nil && rt.invocationRevision == effect.revision
 }
 
 func (m *Manager) recordServiceLaunch(effect *launchEffect, native bool) {
@@ -452,7 +453,12 @@ func (m *Manager) finishLaunchLocked(effect *launchEffect, result launchResult) 
 		rt.err = result.detail
 		decision := launchDecision{err: result.err}
 		if result.retry && !overtaken && core.ShouldRestart(svc.Restart, result.kind) {
-			decision.recovery = m.acceptRecoveryLocked(recoveryRequest{owner: effect.owner, delay: restartDelay(svc)})
+			delay := restartDelay(svc)
+			if result.process == nil {
+				// Nothing ran, so RestartSec=0 would try again without a pause.
+				delay = max(delay, defaultRestartDelay)
+			}
+			decision.recovery = m.acceptRecoveryLocked(recoveryRequest{owner: effect.owner, delay: delay})
 		}
 		return decision
 	}

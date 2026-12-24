@@ -439,3 +439,35 @@ func TestStopWaitsOnlyForItsOwnOutput(t *testing.T) {
 		t.Fatalf("new process after the stop: %+v", st)
 	}
 }
+
+// A start right after a stop can wait in vain for the output of the stopped
+// process. A restart would then run what a later reload brought.
+func TestStartThatWaitedForStoppedOutputIsNotRetried(t *testing.T) {
+	const name = "work.service"
+	l := &hangJournalLauncher{}
+	m, clock := managerWithFake(t, l, map[string]string{
+		name: "[Unit]\nStartLimitBurst=0\n[Service]\nExecStart=C:\\Tools\\work.exe\nRestart=always\nRestartSec=2s\nTimeoutStopSec=30s\n"})
+	t.Cleanup(l.closePipes)
+	if _, err := m.Start(context.Background(), name); err != nil {
+		t.Fatal(err)
+	}
+	stopped, started := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := m.Stop(name); stopped <- err }()
+	waitCond(t, func() bool {
+		unlock, free := m.ops.tryLock(name)
+		if free {
+			unlock()
+		}
+		return free && clock.WaitingAt(30*time.Second)
+	})
+	clock.Advance(time.Second) // tells the wait of the start from that of the stop
+	go func() { _, err := m.Start(context.Background(), name); started <- err }()
+	waitHungLaunchJournal(t, m, clock, l, name)
+	clock.Advance(30 * time.Second)
+	if waitErr(t, stopped) == nil || waitErr(t, started) == nil {
+		t.Fatal("finished without the output")
+	}
+	if st := outcomeStatus(t, m, name); st.ActiveState != "failed" || st.Error == "" {
+		t.Fatalf("after the start gave up: %+v", st)
+	}
+}

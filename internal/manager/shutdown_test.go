@@ -508,7 +508,10 @@ TimeoutStopSec=30s
 
 	waitHungLaunchJournal(t, m, fk, launch, "foo.service")
 	fk.Advance(30 * time.Second)
-	// The next attempt waits for the same output, and a stop still gets through.
+	// The next attempt, after a short pause also with RestartSec=0, waits for
+	// the same output. A stop still gets through.
+	waitCond(t, func() bool { return fk.WaitingAt(defaultRestartDelay) })
+	fk.Advance(defaultRestartDelay)
 	waitHungLaunchJournal(t, m, fk, launch, "foo.service")
 	stopped := make(chan error, 1)
 	go func() { _, err := m.Stop("foo"); stopped <- err }()
