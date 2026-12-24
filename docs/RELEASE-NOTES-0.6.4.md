@@ -92,3 +92,12 @@ describe the details.
 - Otherwise support and limitations remain as documented for
   [0.6.3](https://github.com/PLN/winunitd/blob/v0.6.4/docs/RELEASE-NOTES-0.6.3.md#limits).
   Signing remains deferred.
+
+## Qualification
+
+On a Windows 11 lab machine, eight active units came through the upgrade from
+0.6.3, a repeat install, a restart with bad unit files and a cold boot, and each
+`ExecStop=` ran once every time. An upgrade that failed at its very end put 0.6.3
+back with all units running, and 0.6.0 as well. Five stops kept all of the 5000
+lines written last. After a kill, winunitd was back with all units in about a
+second.
