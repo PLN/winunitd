@@ -26,20 +26,23 @@ func TestSessionChangesFollowTheUser(t *testing.T) {
 		{"connecting", windows.WTSConnected, alice, nil, nil},
 		{"signed in", windows.WTSActive, alice, nil, []SessionChange{in}},
 		{"disconnected", windows.WTSDisconnected, alice, nil, nil},
-		{"reconnecting", windows.WTSConnectQuery, alice, nil, nil},
+		{"reconnecting", windows.WTSConnectQuery, `example\Alice`, nil, nil},
 		{"query failed", windows.WTSActive, "", windows.ERROR_NOT_ENOUGH_MEMORY, nil},
 		{"another user", windows.WTSActive, bob, nil, []SessionChange{out, in}},
 		{"signed out", windows.WTSActive, "", nil, []SessionChange{out}},
 	} {
-		now := signedIn(prev, []windows.WTS_SESSION_INFO{{SessionID: 1, State: step.state}},
+		now := sessionUsers(prev, []windows.WTS_SESSION_INFO{{SessionID: 1, State: step.state}},
 			func(uint32) (string, error) { return step.user, step.err })
 		if got := sessionChanges(prev, now); !slices.Equal(got, step.want) {
 			t.Errorf("%s: changes %+v, want %+v", step.name, got, step.want)
 		}
 		prev = now
 	}
-	if got := sessionChanges(map[uint32]string{1: alice}, signedIn(map[uint32]string{1: alice}, nil, nil)); !slices.Equal(got, []SessionChange{out}) {
-		t.Errorf("session gone: changes %+v, want a sign-out", got)
+	// A unit can have started on the logon of a user the watch never saw.
+	for _, user := range []string{alice, ""} {
+		if got := sessionChanges(map[uint32]string{1: user}, nil); !slices.Equal(got, []SessionChange{out}) {
+			t.Errorf("session of user %q gone: changes %+v, want a sign-out", user, got)
+		}
 	}
 }
 

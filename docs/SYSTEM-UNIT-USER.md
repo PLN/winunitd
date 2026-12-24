@@ -148,8 +148,8 @@ command, with the invocation's job.
 Sign-out: Windows does not end session-0 processes that hold a copy of a
 signed-in session's token when that session signs out, so the manager does.
 The manager compares the users of all sessions every two seconds, and at once
-when the service control manager reports a session event; a session that lost
-its user signed out. The sign-out goes to the system manager before the user
+when the service control manager reports a session event; a session that ended
+or lost its user signed out. The sign-out goes to the system manager before the user
 host. Lock, unlock, disconnect and reconnect change no user. An active invocation
 on that session's logon is stopped as a watchdog failure is: `ExecStop`, the
 job, the account session, then `Restart=` decides on a failed exit.
@@ -162,8 +162,8 @@ active. The reason,
 the journal. Liveness is the token query and the SID comparison only: the
 logon session in LSA and the loaded profile outlive the sign-out.
 
-Limits. A sign-out is missed only if the same user has signed in again under
-the same session ID by the next comparison; the invocation then keeps its
+Limits. A sign-out is missed only if its session ID is in use again by the next
+comparison and no change of user was seen; the invocation then keeps its
 logon until its next restart, a weakness user managers share. At machine
 shutdown users sign out before the service's preshutdown, so such a unit may
 get a sign-out stop and one S4U start before the ordered stop. A `User=`

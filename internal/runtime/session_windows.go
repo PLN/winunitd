@@ -5,6 +5,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -60,46 +61,38 @@ func enumerateSessions() ([]windows.WTS_SESSION_INFO, error) {
 	return out, nil
 }
 
-// signedInSessions maps each session that has a user to that user. The sign-in
-// screen is a session without one, and the sign-in keeps its session ID.
-func signedInSessions(prev map[uint32]string) (map[uint32]string, error) {
-	sessions, err := enumerateSessions()
-	if err != nil {
-		return nil, err
-	}
-	return signedIn(prev, sessions, sessionUser), nil
-}
-
-func signedIn(prev map[uint32]string, sessions []windows.WTS_SESSION_INFO, userOf func(uint32) (string, error)) map[uint32]string {
+// sessionUsers maps every session to its user, empty while it has none or none
+// is known yet. The sign-in screen is a session without a user, and the sign-in
+// keeps its session ID.
+func sessionUsers(prev map[uint32]string, sessions []windows.WTS_SESSION_INFO, userOf func(uint32) (string, error)) map[uint32]string {
 	now := make(map[uint32]string, len(sessions))
 	for _, s := range sessions {
-		was, known := prev[s.SessionID]
-		// A signed-in session passes through other states while it reconnects.
-		if !known && s.State != windows.WTSActive && s.State != windows.WTSDisconnected {
-			continue
+		user := prev[s.SessionID]
+		// A signed-in session passes through other states while it reconnects;
+		// a sign-in is complete only in these two.
+		if user != "" || s.State == windows.WTSActive || s.State == windows.WTSDisconnected {
+			if got, err := userOf(s.SessionID); err == nil { // a failed query changes nothing
+				user = got
+			}
 		}
-		user, err := userOf(s.SessionID)
-		if err != nil {
-			user = was // unknown is no change
-		}
-		if user != "" {
-			now[s.SessionID] = user
-		}
+		now[s.SessionID] = user
 	}
 	return now
 }
 
 // sessionChanges lists the sign-outs and then the sign-ins between two maps of
-// signedInSessions.
+// sessionUsers. The end of a session counts as a sign-out even if its user was
+// never seen: a unit may have started on the logon of a user who came and went
+// between two looks.
 func sessionChanges(prev, now map[uint32]string) []SessionChange {
 	var out []SessionChange
 	for id, user := range prev {
-		if now[id] != user {
+		if got, exists := now[id]; !exists || user != "" && !strings.EqualFold(got, user) {
 			out = append(out, SessionChange{SessionID: id})
 		}
 	}
 	for id, user := range now {
-		if prev[id] != user {
+		if user != "" && !strings.EqualFold(prev[id], user) {
 			out = append(out, SessionChange{SessionID: id, Logon: true})
 		}
 	}
@@ -118,7 +111,8 @@ func WatchSessions(ctx context.Context, wake <-chan struct{}, out chan<- Session
 	ticker := time.NewTicker(WatchSessionsInterval)
 	defer ticker.Stop()
 	for {
-		if now, err := signedInSessions(prev); err == nil {
+		if sessions, err := enumerateSessions(); err == nil {
+			now := sessionUsers(prev, sessions, sessionUser)
 			for _, change := range sessionChanges(prev, now) {
 				select {
 				case out <- change:
