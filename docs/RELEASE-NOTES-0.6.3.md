@@ -90,3 +90,11 @@ describe the details.
 - Otherwise support and limitations remain as documented for
   [0.6.2](https://github.com/PLN/winunitd/blob/v0.6.3/docs/RELEASE-NOTES-0.6.2.md#limits).
   Signing remains deferred.
+
+## Qualification
+
+With real processes, none of 72 units lost its process after failed starts;
+0.6.2 lost 25 of 126. On a lab machine with real Windows sessions, at the console
+and over Remote Desktop, every sign-in and sign-out was noticed within about two
+seconds. Lock, unlock, disconnect and reconnect changed nothing, and a sign-out
+touched no unit of another user.
