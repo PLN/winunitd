@@ -14,7 +14,7 @@ import (
 )
 
 // Failed token cleanup retains its slot. There can never be more pending native
-// logon/linger operations than this limit, including work before the SID is known.
+// logon/linger operations than this limit, including work before the account is known.
 const maxNativeUserWork = 4
 
 // Four admissions plus one each for reconciliation, policy, linger scan and
@@ -38,15 +38,12 @@ func (c userWorkClass) String() string {
 type userNativeWork struct {
 	done  chan struct{}
 	class userWorkClass
-	// sid is the user this work starts a manager for, once that is accepted;
-	// probed is whether this admission found unit files. A withdrawn start lost
-	// the session or the linger grant it was accepted for; linger is whether it
-	// logs on with that grant. All under h.mu.
-	sid                       string
-	probed, linger, withdrawn bool
+	// start is the start of a manager this work does, once that is accepted.
+	// Under h.mu.
+	start *userStart
 	// launching names the logon or process creation that Windows has not
 	// returned from, empty when there is none; gated is whether this work holds
-	// the SID gate meanwhile. Under h.mu.
+	// the manager's gate meanwhile. Under h.mu.
 	launching string
 	gated     bool
 	// token is set under h.mu only after the worker's first close fails.
@@ -63,11 +60,11 @@ func (h *UserHost) acceptNativeUserWorkLocked() (*userNativeWork, error) {
 	return h.acceptUserWorkClassLocked(userWorkAdmission)
 }
 
-// startingLocked reports whether a start for sid is in flight. One that only
-// still has to close its token is over. Caller holds h.mu.
-func (h *UserHost) startingLocked(sid string) bool {
+// startingLocked reports whether a start of the manager is in flight. One that
+// only still has to close its token is over. Caller holds h.mu.
+func (h *UserHost) startingLocked(key userKey) bool {
 	for w := range h.nativeWork {
-		if sid != "" && w.sid == sid && w.token == nil {
+		if w.start != nil && w.start.key == key && w.token == nil {
 			return true
 		}
 	}
@@ -180,7 +177,7 @@ func (h *UserHost) leftBehind(w *userNativeWork) error {
 	switch {
 	case w.launching != "":
 		return fmt.Errorf("%s: %w", w.launching, ErrLaunchPending)
-	case w.sid != "":
+	case w.start != nil:
 		return nil // it is ending what it started
 	case w.class == userWorkAdmission: // neither a logon nor a start
 		return errors.New("linger change did not return")

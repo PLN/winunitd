@@ -45,7 +45,7 @@ func (s *LingerStore) entries() ([]os.DirEntry, error) {
 			count++
 		}
 	}
-	if count > maxTrackedUserManagers {
+	if count > maxTrackedUserAccounts {
 		return nil, errors.New("linger record count limit exceeded")
 	}
 	return entries, nil
@@ -92,7 +92,7 @@ func (s *LingerStore) Put(rec runtime.LingerRecord) error {
 			exists = true
 		}
 	}
-	if !exists && count >= maxTrackedUserManagers {
+	if !exists && count >= maxTrackedUserAccounts {
 		return errors.New("linger record count limit exceeded")
 	}
 	body := lingerFile{

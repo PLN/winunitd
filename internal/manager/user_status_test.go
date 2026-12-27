@@ -60,9 +60,10 @@ func TestUserManagerModeDoesNotFollowLaterLogons(t *testing.T) {
 	if _, err := h.EnableLinger(testSIDA); err != nil {
 		t.Fatal(err)
 	}
+	// The session manager keeps the pipe name that this row stands for.
 	check("interactive", 9, 1)
 	h.Logoff(9)
-	check("interactive", 9, 0)
+	check("headless-s4u", 0, 0)
 	if _, err := h.DisableLinger(testSIDA); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestUserDecisionStatusIsCopiedAndDoesNotQueryProcesses(t *testing.T) {
 	defer h.Close()
 	defer close(p.release)
 	h.mu.Lock()
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p, pid: 42, mode: "headless-s4u"}
+	h.managers[backgroundKey(testSIDA)] = &userInstance{key: backgroundKey(testSIDA), proc: p, pid: 42, userLogon: userLogon{mode: "headless-s4u"}}
 	h.mu.Unlock()
 	m := testManager(t, nil)
 	c := &Control{Units: m, Users: h}

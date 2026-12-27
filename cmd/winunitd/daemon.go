@@ -18,6 +18,7 @@ import (
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/servicing"
+	"github.com/PLN/winunitd/internal/userlevel"
 	"github.com/PLN/winunitd/internal/winevt"
 )
 
@@ -78,6 +79,11 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	if admissionErr != nil {
 		logf("user admission policy: %v", admissionErr)
 	}
+	stores := runtime.NewUserStores(runtime.UserStoresConfig{DataRoot: baseDir, Exe: exe, Daemon: job, Logf: logf})
+	levels := manager.OpenUserLevelPolicy(filepath.Join(baseDir, "user-levels.json"))
+	if reason := levels.LastError(); reason != "" {
+		logf("user levels policy: %s", reason)
+	}
 	host := manager.NewUserHost(manager.UserHostConfig{
 		Admission:      admission,
 		AdmissionError: admissionErr,
@@ -85,6 +91,16 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		Daemon:         job,
 		LingerDir:      filepath.Join(baseDir, "linger"),
 		Logf:           logf,
+		ProbeUserUnits: stores.UnitFilesPresent,
+		Levels:         levels,
+		FullToken:      runtime.QueryFullUserToken,
+		BorrowToken:    runtime.BorrowSessionToken,
+		FullRights:     runtime.FullRights,
+		PrepareStore:   stores.Prepare,
+		OpenLevelFiles: func() (manager.LevelFiles, error) { return userlevel.NewStore(baseDir) },
+		Answers: func(ctx context.Context, sid string, level protocol.Level, instance string) error {
+			return levelAnswers(ctx, protocol.UserLevelPipeName(sid, level), level, instance)
+		},
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
@@ -119,6 +135,16 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		fmt.Fprintf(stderr, "winunitd: ordering cycle: %s\n", rel.Cycle)
 	}
 
+	if hold == "" {
+		// Before a session is seen and before a linger record can change: every
+		// decision needs all grants, and the upgrade list is of who lingered.
+		if err := stores.LoadUpgradeList(); err != nil {
+			logf("%v", err)
+		}
+		if err := host.LoadGrants(); err != nil {
+			logf("list linger records: %v", err)
+		}
+	}
 	sessions := make(chan runtime.SessionChange, 32)
 	go runtime.WatchSessions(ctx, sessionWake, sessions)
 	go host.Listen(ctx, sessions)
@@ -239,6 +265,26 @@ func serveEndpoints(ctx context.Context, ready func(), endpoints ...func(context
 // same identity the floor verbs and the package helper use.
 func runningBuild() servicing.Build {
 	return servicing.Running()
+}
+
+// levelAnswers returns nil when the user manager that was launched as instance
+// answers on pipe, the pipe of its level.
+func levelAnswers(ctx context.Context, pipe string, level protocol.Level, instance string) error {
+	conn, err := protocol.DialPipe(ctx, pipe)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+	status, err := protocol.NewClient(conn).Status(ctx, "")
+	if err != nil {
+		return err
+	}
+	if m := status.Machine; m == nil || m.Level != level || m.InstanceID != instance {
+		return errors.New("another manager answers")
+	}
+	return nil
 }
 
 // startAdmittedWork boots enabled units and starts user-manager

@@ -74,7 +74,7 @@ func TestUserStatusObservationDoesNotBlockHostDecision(t *testing.T) {
 			p.block.Store(true)
 			defer close(p.release)
 			h := NewUserHost(UserHostConfig{})
-			h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p}
+			h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p}
 			done := make(chan struct{})
 			go func() {
 				if list {

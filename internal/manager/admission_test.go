@@ -106,13 +106,17 @@ func TestAdmissionRevocationKeepsOnlyExplicitLingerGrant(t *testing.T) {
 	if err := h.store.Put(runtime.LingerRecord{SID: testSIDA, Name: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.refreshLingerRecords(); err != nil {
-		t.Fatal(err)
+	h.cfg.LingerToken = func(runtime.LingerRecord) (*runtime.UserToken, error) {
+		return &runtime.UserToken{Info: runtime.UserInfo{SID: testSIDA}, Source: runtime.LingerTokenPathS4U}, nil
+	}
+	h.StartLingering()
+	if !h.alive(sessionKey(testSIDA)) || !h.alive(backgroundKey(testSIDA)) {
+		t.Fatal("each grant must give its own manager")
 	}
 	if err := h.SetUserAdmission(UserAdmission{}); err != nil {
 		t.Fatal(err)
 	}
-	if !h.Alive(testSIDA) {
+	if h.alive(sessionKey(testSIDA)) || !h.alive(backgroundKey(testSIDA)) {
 		t.Fatal("interactive revocation removed independent linger grant")
 	}
 	if _, err := h.DisableLinger(testSIDA); err != nil {

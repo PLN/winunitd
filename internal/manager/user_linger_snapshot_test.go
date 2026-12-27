@@ -141,7 +141,7 @@ func TestLingerStoreBounds(t *testing.T) {
 	})
 	t.Run("records", func(t *testing.T) {
 		s := OpenLingerStore(t.TempDir())
-		for i := 0; i < maxTrackedUserManagers; i++ {
+		for i := 0; i < maxTrackedUserAccounts; i++ {
 			if err := s.Put(runtime.LingerRecord{SID: fmt.Sprintf("S-1-5-21-1-2-3-%d", 1000+i)}); err != nil {
 				t.Fatal(err)
 			}

@@ -128,7 +128,7 @@ func TestAdmissionHoldStopsUserManagerLaunches(t *testing.T) {
 	if err := held.startLinger(runtime.LingerRecord{SID: testSIDB, Name: "bob"}); err == nil || !strings.Contains(err.Error(), "admission is held") {
 		t.Fatalf("direct linger start: %v", err)
 	}
-	if _, err := held.acceptUserLaunch(testSIDA, "interactive", 1, func() bool { return true }); err == nil {
+	if _, err := held.acceptUserLaunch(&userStart{key: backgroundKey(testSIDB)}, userLogon{}); err == nil {
 		t.Fatal("launch accepted under hold")
 	}
 	// The same host without a hold launches the logged-on user's manager.

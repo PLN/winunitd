@@ -40,24 +40,24 @@ func (h *UserHost) SetUserAdmission(p UserAdmission) error {
 	defer cancel()
 	results := make([]error, len(revoked))
 	var stops sync.WaitGroup
-	for i, sid := range revoked {
-		stops.Go(func() { results[i] = h.revokeUser(ctx, sid) })
+	for i, key := range revoked {
+		stops.Go(func() { results[i] = h.revokeUser(ctx, key) })
 	}
 	stops.Wait()
 	return errors.Join(results...)
 }
 
-func (h *UserHost) revokeUser(ctx context.Context, sid string) error {
-	unlock, err := h.ops.lockContext(ctx, sid)
+func (h *UserHost) revokeUser(ctx context.Context, key userKey) error {
+	unlock, err := h.ops.lockContext(ctx, key.String())
 	if err != nil {
-		return fmt.Errorf("user manager %s: its start or stop in progress did not finish: %w", sid, err)
+		return fmt.Errorf("user manager %s: its start or stop in progress did not finish: %w", key, err)
 	}
 	defer unlock()
-	inst, revoke := h.acceptAdmissionRevocation(sid)
+	inst, revoke := h.acceptAdmissionRevocation(key)
 	if !revoke {
 		return nil
 	}
-	return h.killUserInstance(ctx, sid, inst)
+	return h.killUserInstance(ctx, inst)
 }
 
 // WatchUserAdmission reconciles file-based opt-in and administrator edits.
@@ -87,6 +87,7 @@ func (h *UserHost) scheduleAdmissionRefresh(path string) {
 	}
 	go func() {
 		defer h.finishNativeUserWork(work, nil)
+		h.refreshUserLevels() // first: a revocation below waits for its managers
 		p, err := LoadUserAdmission(path)
 		if err != nil {
 			h.cfg.Logf("user admission policy: %v", err)
