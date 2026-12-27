@@ -77,8 +77,7 @@ func (h *UserHost) signInStatusLocked(key userKey) (s protocol.LevelStatus, sett
 		}
 	}
 	allow, _ := h.admission.decision(key.sid)
-	switch {
-	case !signedIn:
+	if !signedIn {
 		// Somebody can be signed in without the host knowing who.
 		if !h.sessionsKnown {
 			return protocol.LevelStatus{State: protocol.LevelStateWaiting, Code: protocol.LevelCodeServiceStarting, Reason: "the service has not looked at every session yet"}, true
@@ -89,18 +88,20 @@ func (h *UserHost) signInStatusLocked(key userKey) (s protocol.LevelStatus, sett
 			}
 		}
 		return protocol.LevelStatus{State: protocol.LevelStateNotSignedIn, Code: protocol.LevelCodeNoSession, Reason: "the account is not signed in"}, true
+	}
+	if key.level == protocol.LevelSession && h.managers[key] == nil {
+		for _, observation := range h.sessionObservations {
+			if failure := observation.failure; failure.SID == key.sid {
+				return protocol.LevelStatus{State: protocol.LevelStateWaiting, Code: protocol.LevelCodeLogonFailed, Reason: failure.Error}, true
+			}
+		}
+	}
+	switch {
 	case useful || key.level == protocol.LevelSession && allow:
 	case key.level == protocol.LevelSession:
 		return protocol.LevelStatus{State: protocol.LevelStateNotAllowed, Code: protocol.LevelCodeNoUnitFiles, Reason: "the account has no unit files"}, true
 	default:
 		return protocol.LevelStatus{State: protocol.LevelStateUnavailable, Code: protocol.LevelCodeNoFullRights, Reason: "Windows has no token with Administrators enabled for this sign-in"}, true
-	}
-	if h.managers[key] == nil {
-		for _, observation := range h.sessionObservations {
-			if failure := observation.failure; key.level == protocol.LevelSession && failure.SID == key.sid {
-				return protocol.LevelStatus{State: protocol.LevelStateWaiting, Code: protocol.LevelCodeLogonFailed, Reason: failure.Error}, true
-			}
-		}
 	}
 	return protocol.LevelStatus{}, false
 }

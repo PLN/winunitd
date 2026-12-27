@@ -55,6 +55,11 @@ func TestStatesFollowGrantsAndSignIns(t *testing.T) {
 	h.Reconcile()
 	wantState(t, h, session, protocol.LevelStateNotAllowed, protocol.LevelCodeNoUnitFiles)
 	wantState(t, h, admin, protocol.LevelStateUnavailable, protocol.LevelCodeNoFullRights)
+	// A later look that fails says more than an earlier one that found none.
+	h.cfg.ProbeUserUnits = func(*runtime.UserToken) (bool, error) { return false, errors.New("access is denied") }
+	h.Reconcile()
+	wantState(t, h, session, protocol.LevelStateWaiting, protocol.LevelCodeLogonFailed)
+	h.cfg.ProbeUserUnits = func(*runtime.UserToken) (bool, error) { return units, nil }
 
 	units = true
 	h.cfg.FullToken = full
@@ -322,4 +327,41 @@ func TestServiceFileWaitsForTheRemovalOfOldFiles(t *testing.T) {
 	if len(files.accounts) != 1 || files.accounts[testSIDA][protocol.LevelBackground].State != protocol.LevelStateRunning || files.service.SessionAdmission != protocol.SessionAdmissionUnitFiles || files.service.PID == 0 {
 		t.Fatalf("files %+v, service %+v", files.accounts, files.service)
 	}
+}
+
+// Who relies on the files must not read that a signed-in account is absent.
+func TestServiceFileWaitsForTheSignedInAccounts(t *testing.T) {
+	h, files := testFilesHost(t)
+	h.cfg.ProbeUserUnits = func(*runtime.UserToken) (bool, error) { return false, nil }
+	h.cfg.Sessions = func() ([]uint32, error) { return []uint32{1}, nil }
+	mustAdmit(t, h, UserAdmission{Mode: "unit-files"})
+	if err := h.LoadGrants(); err != nil {
+		t.Fatal(err)
+	}
+	if h.publishLevels(); files.complete() {
+		t.Fatal("the files were called complete before a session was looked at")
+	}
+	h.scheduleReconcile()
+	waitCond(t, files.complete)
+	if got := files.level(testSIDA, protocol.LevelSession); got.Code != protocol.LevelCodeNoUnitFiles {
+		t.Fatalf("session %+v", got)
+	}
+}
+
+// Maintenance ends the managers while the service and its files stay.
+func TestMaintenanceLeavesNoInstanceInTheFiles(t *testing.T) {
+	h, files := testFilesHost(t)
+	h.cfg.ProbeUserUnits = func(*runtime.UserToken) (bool, error) { return true, nil }
+	mustAdmit(t, h, UserAdmission{Mode: "unit-files"})
+	if err := h.LoadGrants(); err != nil {
+		t.Fatal(err)
+	}
+	h.Logon(1)
+	waitCond(t, func() bool {
+		return files.level(testSIDA, protocol.LevelSession).State == protocol.LevelStateRunning
+	})
+	if err := ShutdownAll(context.Background(), testManager(t, nil), h); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, func() bool { return files.level(testSIDA, protocol.LevelSession).InstanceID == "" })
 }

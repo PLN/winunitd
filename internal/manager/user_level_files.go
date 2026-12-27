@@ -84,7 +84,8 @@ func (h *UserHost) publishLevels() {
 
 // publishLevelsLocked writes service.json only when all files of an earlier
 // service are gone and every account's file is written: with it, callers rely on
-// the others. Caller holds h.files.mu.
+// the others. When unit files decide, that includes the accounts that are signed
+// in, so every session must have been looked at. Caller holds h.files.mu.
 func (h *UserHost) publishLevelsLocked() error {
 	f := &h.files
 	if err := h.openLevelFilesLocked(); err != nil {
@@ -99,6 +100,16 @@ func (h *UserHost) publishLevelsLocked() error {
 	}
 	h.mu.Lock()
 	accounts, mode, closed := h.levelAccountsLocked(), h.admission.Mode, h.closed
+	signInsMissing := mode == protocol.SessionAdmissionUnitFiles && !h.sessionsKnown
+	if closed {
+		// The sign-ins are forgotten, but maintenance leaves the service running:
+		// an account that is no longer in the view gets a last state.
+		for sid := range f.written {
+			if accounts[sid] == nil {
+				accounts[sid] = h.accountLevelsLocked(sid)
+			}
+		}
+	}
 	h.mu.Unlock()
 	for _, sid := range slices.Sorted(maps.Keys(accounts)) {
 		failed = append(failed, f.write(sid, accounts[sid]))
@@ -116,7 +127,7 @@ func (h *UserHost) publishLevelsLocked() error {
 		}
 		failed = append(failed, err)
 	}
-	if err := errors.Join(failed...); err != nil || f.service == mode {
+	if err := errors.Join(failed...); err != nil || f.service == mode || signInsMissing {
 		return err
 	}
 	if err := f.store.WriteService(protocol.ServiceLevels{Version: version.Build().Version, PID: os.Getpid(), Started: h.started, SessionAdmission: mode}); err != nil {
