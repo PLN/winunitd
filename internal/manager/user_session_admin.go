@@ -130,6 +130,7 @@ func (h *UserHost) refreshUserLevels() {
 func (h *UserHost) acceptUserLevels() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	for _, signIn := range h.sessions {
 		signIn.noFullRights = false
 	}
@@ -139,5 +140,4 @@ func (h *UserHost) acceptUserLevels() {
 			h.queueIdleCleanupLocked(key)
 		}
 	}
-	h.levelsChangedLocked()
 }

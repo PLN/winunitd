@@ -18,6 +18,7 @@ import (
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/servicing"
+	"github.com/PLN/winunitd/internal/userlevel"
 	"github.com/PLN/winunitd/internal/winevt"
 )
 
@@ -96,6 +97,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		BorrowToken:    runtime.BorrowSessionToken,
 		FullRights:     runtime.FullRights,
 		PrepareStore:   stores.Prepare,
+		OpenLevelFiles: func() (manager.LevelFiles, error) { return userlevel.NewStore(baseDir) },
+		Answers:        levelAnswers,
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
@@ -260,6 +263,26 @@ func serveEndpoints(ctx context.Context, ready func(), endpoints ...func(context
 // same identity the floor verbs and the package helper use.
 func runningBuild() servicing.Build {
 	return servicing.Running()
+}
+
+// levelAnswers returns nil when the user manager that was launched as instance
+// answers on the pipe of its level.
+func levelAnswers(ctx context.Context, sid string, level protocol.Level, instance string) error {
+	conn, err := protocol.DialPipe(ctx, protocol.UserLevelPipeName(sid, level))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+	status, err := protocol.NewClient(conn).Status(ctx, "")
+	if err != nil {
+		return err
+	}
+	if m := status.Machine; m == nil || m.Level != level || m.InstanceID != instance {
+		return errors.New("another manager answers")
+	}
+	return nil
 }
 
 // startAdmittedWork boots enabled units and starts user-manager

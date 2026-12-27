@@ -27,14 +27,18 @@ func (o userSessionOrigin) currentLocked(h *UserHost) bool {
 // whichever that is. probed is whether the account's unit files were seen, for a
 // policy that asks for them. Caller holds h.mu.
 func (h *UserHost) mayRunLocked(key userKey, probed bool) bool {
+	return h.grantedLocked(key, probed) && (key.level == protocol.LevelBackground || h.signedInLocked(key.sid))
+}
+
+func (h *UserHost) grantedLocked(key userKey, probed bool) bool {
 	switch key.level {
 	case protocol.LevelBackground:
 		return h.lingeringLocked(key.sid)
 	case protocol.LevelSession:
 		allow, probe := h.admission.decision(key.sid)
-		return (allow || probe && probed) && h.signedInLocked(key.sid)
+		return allow || probe && probed
 	case protocol.LevelSessionAdmin:
-		return h.cfg.Levels != nil && h.cfg.Levels.AllowsSessionAdmin(key.sid) && h.signedInLocked(key.sid)
+		return h.cfg.Levels != nil && h.cfg.Levels.AllowsSessionAdmin(key.sid)
 	}
 	return false
 }
@@ -214,6 +218,7 @@ func (h *UserHost) recordLogoff(sessionID uint32) string {
 func (h *UserHost) acceptAdmissionPolicy(p UserAdmission) ([]userKey, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed {
 		return nil, fmt.Errorf("user host is closed")
 	}

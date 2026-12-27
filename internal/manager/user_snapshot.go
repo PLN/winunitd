@@ -15,7 +15,7 @@ func (h *UserHost) snapshotLocked() (*protocol.UserHostSnapshot, error) {
 	view := h.decisionSnapshotLocked()
 	out := &protocol.UserHostSnapshot{
 		HostID: h.hostID, State: "running", AdmissionRevision: h.admissionRevision, LingerRevision: h.lingerRevision, SessionEpoch: h.nextSessionRequest,
-		NativeWork: view.native, Lingering: view.lingering, LingerState: view.lingerState, LingerError: view.lingerError, Instances: view.instances, Recovery: view.recovery,
+		NativeWork: view.native, Lingering: view.lingering, LingerState: view.lingerState, LingerError: view.lingerError, Instances: view.instances, Recovery: view.recovery, UserLevels: view.levels,
 	}
 	if h.closed {
 		out.State = "closing"

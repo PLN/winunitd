@@ -49,6 +49,7 @@ func (h *UserHost) recordTokenFailure(start *userStart, err error) {
 	now := h.cfg.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	previous := h.managers[start.key]
 	if h.closed || !h.startWantedLocked(start) || !h.roomLocked(start.key.sid) {
 		return

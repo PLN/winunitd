@@ -63,6 +63,8 @@ type userDecisionSnapshot struct {
 	admissionError           string
 	sessionFailures          []protocol.UserSessionFailure
 	omittedFailures          int
+	levels                   []protocol.AccountLevels
+	levelsError              string
 }
 
 // oldNameKeyLocked is the manager of an account that callers of the pipe name
@@ -80,9 +82,9 @@ func (h *UserHost) oldNameKeyLocked(sid string) userKey {
 	return session
 }
 
-// levelsChangedLocked follows every change of a grant or an instance. Caller
-// holds h.mu.
-func (h *UserHost) levelsChangedLocked() {
+// markOldNamesLocked notes which session managers get that name: they take it
+// once the service says that the account has no background level.
+func (h *UserHost) markOldNamesLocked() {
 	for key, inst := range h.managers {
 		if key.level == protocol.LevelSession && inst.proc != nil && !h.lingeringLocked(key.sid) && h.managers[userKey{key.sid, protocol.LevelBackground}] == nil {
 			inst.oldName = true
@@ -107,6 +109,10 @@ func (h *UserHost) decisionSnapshotLocked() userDecisionSnapshot {
 	result.native = len(h.nativeWork)
 	result.lingering = len(h.lingerRecords)
 	result.admissionError = h.admissionError
+	result.levels = h.levelsViewLocked()
+	if h.cfg.Levels != nil {
+		result.levelsError = h.cfg.Levels.LastError()
+	}
 	result.sessionFailures, result.omittedFailures = h.sessionFailuresLocked()
 	if h.store != nil {
 		result.lingerState = "pending"

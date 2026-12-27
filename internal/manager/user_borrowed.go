@@ -67,6 +67,7 @@ func (h *UserHost) wakeBackground(signIn *userSignIn) {
 	wake := lingering && inst != nil && inst.proc == nil && inst.code == protocol.LevelCodeLogonFailed && !h.startingLocked(key)
 	if wake {
 		inst.nextStart = h.cfg.Now()
+		h.levelsChangedLocked()
 	}
 	h.mu.Unlock()
 	if !wake {

@@ -20,9 +20,17 @@ func (k userKey) String() string { return fmt.Sprintf("%s (%s)", k.sid, k.level)
 type userSignIn struct {
 	session uint32
 	sid     string
+	// noUnits is whether the last look found no unit files, for a policy that
+	// asks for them. Under h.mu.
+	noUnits bool
 	// noFullRights is set once Windows has no token with Administrators enabled
 	// for it. Under h.mu.
 	noFullRights bool
+}
+
+// uselessFor reports whether the sign-in is known not to give the level.
+func (s *userSignIn) uselessFor(level protocol.Level) bool {
+	return level == protocol.LevelSession && s.noUnits || level == protocol.LevelSessionAdmin && s.noFullRights
 }
 
 // userStart is one accepted attempt to start a manager. It ends with the grant

@@ -54,6 +54,12 @@ type UserHostConfig struct {
 	LingerToken  runtime.LingerTokenFunc
 	Logf         func(string, ...any)
 	Now          func() time.Time
+	// OpenLevelFiles, if set, opens the state files. LoadGrants begins to publish
+	// them, and every launch is announced there first.
+	OpenLevelFiles func() (LevelFiles, error)
+	// Answers, if set, returns nil when the manager launched as instance answers
+	// on the pipe of its level.
+	Answers func(ctx context.Context, sid string, level protocol.Level, instance string) error
 	// OnSessionLogoff, if set, is called first for every logoff Listen
 	// receives, before the host's own handling. The system manager uses it to
 	// end invocations on that session's logon. It must not block.
@@ -102,6 +108,15 @@ type UserHost struct {
 	lastReconcileSession uint32
 	nativeWork           map[*userNativeWork]struct{}
 	idleDispatch         *userIdleDispatch
+	// sessionsKnown is whether every session was looked at once since the start.
+	// Until then the host cannot say that nobody is signed in.
+	sessionsKnown bool
+	started       time.Time
+	// publishing is whether the state files are kept; they are stale after a
+	// change until the one writer has copied it. The files themselves are under
+	// their own lock.
+	publishing, filesStale, filesWriting bool
+	files                                levelFiles
 }
 
 type userInstance struct {
@@ -114,6 +129,8 @@ type userInstance struct {
 	// with it, whatever the grant.
 	lender    *userSignIn
 	pid       int
+	launching bool // accepted, and the launcher has not returned
+	ready     bool // it has answered
 	uncertain bool
 	code      string // of err, one of protocol.LevelCode*
 	err       string
@@ -176,6 +193,7 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 	}
 	h := &UserHost{
 		hostID:              rand.Text(),
+		started:             cfg.Now(),
 		admission:           policy,
 		admissionError:      cutText(waitFailMessage(cfg.AdmissionError), maxAdmissionErrorBytes),
 		cfg:                 cfg,
@@ -192,18 +210,26 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 	return h
 }
 
-// LoadGrants reads the linger records. The service calls it before it watches
-// sessions, so that nothing is decided or reported without them.
+// LoadGrants reads the linger records and then writes the first state files. The
+// service calls it before it watches sessions, so that nothing is decided or
+// reported without every grant.
 func (h *UserHost) LoadGrants() error {
-	if h == nil || h.store == nil {
-		return nil
+	var err error
+	if h.store != nil {
+		work, busy := h.acceptUserWorkClass(userWorkLingerScan)
+		if busy != nil {
+			return busy
+		}
+		_, err = h.refreshLingerRecords()
+		_ = h.finishNativeUserWork(work, nil)
 	}
-	work, err := h.acceptUserWorkClass(userWorkLingerScan)
-	if err != nil {
-		return err
+	if h.cfg.OpenLevelFiles != nil && h.cfg.AdmissionHold == "" {
+		h.publishLevels()
+		h.mu.Lock()
+		h.publishing = true
+		h.levelsChangedLocked()
+		h.mu.Unlock()
 	}
-	defer h.finishNativeUserWork(work, nil)
-	_, err = h.refreshLingerRecords()
 	return err
 }
 
@@ -253,6 +279,9 @@ func (h *UserHost) scheduleReconcile() {
 	go func() {
 		h.reconcileAccepted(work)
 		h.StartLingering()
+		h.mu.Lock()
+		h.levelsChangedLocked()
+		h.mu.Unlock()
 	}()
 }
 
@@ -289,7 +318,14 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 	}
 	requests, tracked := h.acceptUserSessions(ids, epoch, revision)
 	release()
-	h.dispatchReconcileRequests(requests)
+	if asked := h.dispatchReconcileRequests(requests); asked && requests != nil {
+		h.mu.Lock()
+		if !h.sessionsKnown && !h.sessionUserUnknownLocked() {
+			h.sessionsKnown = true
+			h.levelsChangedLocked()
+		}
+		h.mu.Unlock()
+	}
 	// Query current sessions first: a replacement session for the same
 	// account must be recorded before deciding whether its manager is idle.
 	for _, key := range tracked {
@@ -433,6 +469,12 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 			h.cfg.Logf("user admission probe: %v", err)
 			return
 		}
+		h.mu.Lock()
+		if signIn.noUnits == allow {
+			signIn.noUnits = !allow
+			h.levelsChangedLocked()
+		}
+		h.mu.Unlock()
 	}
 	h.clearSessionFailure(origin)
 	if !allow {
@@ -730,6 +772,9 @@ func (h *UserHost) ensureRunning(work *userNativeWork, tok *runtime.UserToken) e
 	if superseded {
 		return errors.Join(fmt.Errorf("user manager launch superseded"), h.killUserInstance(context.Background(), inst))
 	}
+	if h.cfg.Answers != nil {
+		go h.awaitAnswer(inst, proc)
+	}
 	return nil
 }
 
@@ -746,6 +791,9 @@ func (h *UserHost) prepareLaunch(start *userStart, inst *userInstance, tok *runt
 			return nil, err
 		}
 		args = append(args, "--base-dir", dir)
+	}
+	if err := h.announceLaunch(inst); err != nil {
+		return nil, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

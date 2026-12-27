@@ -120,6 +120,7 @@ func (h *UserHost) acceptUserLaunch(start *userStart, logon userLogon) (*userIns
 	now := h.cfg.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed || !h.startWantedLocked(start) {
 		return nil, errStartUnwanted
 	}
@@ -136,7 +137,7 @@ func (h *UserHost) acceptUserLaunch(start *userStart, logon userLogon) (*userIns
 		}
 	}
 	inst := h.newUserInstanceLocked(start.key, userRecoveryDelay(previous), now)
-	inst.userLogon = logon
+	inst.userLogon, inst.launching = logon, true
 	if start.key.level == protocol.LevelBackground {
 		inst.lender = start.signIn
 	}
@@ -158,10 +159,17 @@ func (h *UserHost) applyUserLaunch(start *userStart, inst *userInstance, proc ru
 	defer h.levelsChangedLocked()
 	inst.proc = proc // even a failed or superseded creation remains owned
 	inst.pid = pid
+	inst.launching = false
 	superseded := h.closed || h.managers[inst.key] != inst || !h.startWantedLocked(start)
 	inst.nextStart = now.Add(inst.restartDelay)
 	if err != nil {
 		inst.err, inst.code = message, launchCode(err)
+		if errors.Is(err, errStateNotWritten) {
+			// Tried again at the next check, and no reason to wait longer after
+			// the next real failure.
+			inst.nextStart = now
+			inst.restartDelay /= 2
+		}
 	}
 	if proc == nil {
 		if h.managers[inst.key] == inst && superseded {
@@ -174,6 +182,7 @@ func (h *UserHost) applyUserLaunch(start *userStart, inst *userInstance, proc ru
 		inst.uncertain = true
 	} else if !superseded {
 		inst.startedAt = now
+		inst.ready = h.cfg.Answers == nil
 	}
 	return superseded
 }
@@ -204,6 +213,7 @@ func (h *UserHost) observeUserAlive(inst *userInstance, proc runtime.UserManager
 func (h *UserHost) acceptUserCleanup(inst *userInstance) runtime.UserManagerProc {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	inst.uncertain = true
 	return inst.proc
 }
@@ -254,6 +264,7 @@ func (h *UserHost) sealShutdownLocked() {
 	h.sessions = make(map[uint32]*userSignIn)
 	h.sessionRequests = make(map[uint32]uint64)
 	h.sessionObservations = make(map[uint32]userSessionObservation)
+	h.levelsChangedLocked()
 }
 
 // Caller holds h.mu. Even pre-launch token failures receive a distinct attempt ID.

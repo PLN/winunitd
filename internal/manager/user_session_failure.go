@@ -31,6 +31,7 @@ func (h *UserHost) recordSessionFailure(origin userSessionOrigin, sid, stage str
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed || !origin.currentLocked(h) {
 		return
 	}
@@ -45,6 +46,7 @@ func (h *UserHost) recordSessionFailure(origin userSessionOrigin, sid, stage str
 func (h *UserHost) clearSessionFailure(origin userSessionOrigin) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed || !origin.currentLocked(h) {
 		return
 	}
