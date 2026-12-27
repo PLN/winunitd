@@ -139,6 +139,9 @@ shows `logon of session <N>`. When the user signs out, that manager is stopped i
 [normal way](OPERATIONS.md#how-a-user-manager-stops), with `ExecStop=`, and S4U is tried
 again. With nobody signed in, the level waits for a domain controller.
 
+After a cold start without a domain controller, Windows may not know the names of domain
+accounts until they have signed in. Give `winctl` the SID instead; it works either way.
+
 ## Go programs
 
 The [`client`](../client/doc.go) package dials a level by name:
