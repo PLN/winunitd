@@ -22,9 +22,8 @@ func AdministratorsEnabled() (bool, error) {
 }
 
 const (
-	mandatoryLabelACE = 0x11   // SYSTEM_MANDATORY_LABEL_ACE_TYPE
-	labelNoWriteUp    = 0x1    // SYSTEM_MANDATORY_LABEL_NO_WRITE_UP
-	highIntegrityRID  = 0x3000 // SECURITY_MANDATORY_HIGH_RID
+	mandatoryLabelACE = 0x11 // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+	labelNoWriteUp    = 0x1  // SYSTEM_MANDATORY_LABEL_NO_WRITE_UP
 
 	inheritToAll = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 
@@ -122,8 +121,10 @@ func hasHighLabel(sd *windows.SECURITY_DESCRIPTOR) bool {
 			continue
 		}
 		flags := ace.Header.AceFlags
+		// Not SID.SubAuthority: it stops the race detector's pointer check here.
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		return ace.Mask&labelNoWriteUp != 0 && flags&windows.INHERIT_ONLY_ACE == 0 && flags&inheritToAll == inheritToAll &&
-			(*windows.SID)(unsafe.Pointer(&ace.SidStart)).SubAuthority(0) >= highIntegrityRID
+			(sid.IsWellKnown(windows.WinHighLabelSid) || sid.IsWellKnown(windows.WinSystemLabelSid))
 	}
 	return false
 }
