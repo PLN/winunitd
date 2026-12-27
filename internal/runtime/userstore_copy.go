@@ -77,6 +77,8 @@ func copyUnits(source, target string) error {
 	if err := copyFiles(source, target, "units", isUnit); err != nil {
 		return err
 	}
+	// An enablement record may name its unit without the type suffix.
+	isRecord := func(name string) bool { return isUnit(unit.NormalizeName(name)) }
 	targets, err := sourceEntries(filepath.Join(source, "enabled"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -85,7 +87,7 @@ func copyUnits(source, target string) error {
 		if !e.IsDir() {
 			continue
 		}
-		if err := copyFiles(source, target, filepath.Join("enabled", e.Name()), isUnit); err != nil {
+		if err := copyFiles(source, target, filepath.Join("enabled", e.Name()), isRecord); err != nil {
 			return err
 		}
 	}

@@ -23,6 +23,9 @@ const (
 	// lingered when a release with levels first ran.
 	UpgradeListName = "levels-upgrade.json"
 
+	// setAsideName is the record in the data root of a SetUserStoresAside that
+	// has not finished. It holds the suffix.
+	setAsideName    = "levels-set-aside"
 	copyStagingName = "background.copying"
 	// The session manager of an account on the upgrade list has a directory of
 	// its own: its earlier units now belong to the background level.
@@ -33,6 +36,10 @@ const (
 	maxUpgradeListBytes = 1 << 20
 	maxCopyErrorBytes   = 4096
 )
+
+// errLingerScan means that there is no upgrade list yet, and that the linger
+// records could not be listed to write it.
+var errLingerScan = errors.New("scan of the linger records")
 
 // StoreRefusedError says why a level's manager has no base directory it may
 // use, and so may not be started.
@@ -50,23 +57,21 @@ func (e *StoreRefusedError) Unwrap() error { return e.Err }
 
 // UserStoresConfig configures the base directories of user managers.
 type UserStoresConfig struct {
-	DataRoot string
-	// Linger lists the linger records. An error means that the list is not
-	// complete.
-	Linger func() ([]LingerRecord, error)
-	Exe    string // the manager binary, for the one-time copy
-	Daemon *DaemonJob
-	Start  UserManagerLauncher // nil uses StartUserManager
-	Logf   func(string, ...any)
+	DataRoot string // also holds the linger records, in linger\<SID>
+	Exe      string // the manager binary, for the one-time copy
+	Daemon   *DaemonJob
+	Start    UserManagerLauncher // nil uses StartUserManager
+	Logf     func(string, ...any)
 }
 
 // UserStores gives each user manager its base directory. The service has one,
 // and is the only writer of the upgrade list.
 type UserStores struct {
 	cfg UserStoresConfig
-	// Tests replace these two: the real ones need an elevated process.
+	// Tests replace these: the first two need an elevated process.
 	fullRights func(*UserToken) (bool, error)
 	prepareDir func(ctx context.Context, dataRoot, sid, name string, admin bool) error
+	readDir    func(string) ([]os.DirEntry, error)
 
 	mu       sync.Mutex
 	list     *upgradeList
@@ -100,13 +105,14 @@ func NewUserStores(cfg UserStoresConfig) *UserStores {
 		cfg.Logf = func(string, ...any) {}
 	}
 	return &UserStores{
-		cfg: cfg, fullRights: tokenHasFullRights, prepareDir: prepareStore,
+		cfg: cfg, fullRights: tokenHasFullRights, prepareDir: prepareStore, readDir: os.ReadDir,
 		accounts: make(map[string]*storeAccount),
 	}
 }
 
-// LoadUpgradeList reads the upgrade list. The first time it writes it, from a
-// complete scan of the linger records: a scan with an error writes nothing.
+// LoadUpgradeList reads the upgrade list. The first time it writes it, from
+// the names of the linger records, so that an account whose record is broken is
+// on it too. When they cannot be listed it writes nothing.
 // The service calls it at its start, before a linger record can change, so
 // that linger enabled later copies nothing. Prepare repeats a failed call.
 func (s *UserStores) LoadUpgradeList() error {
@@ -115,19 +121,25 @@ func (s *UserStores) LoadUpgradeList() error {
 	if s.list != nil {
 		return nil
 	}
+	if err := finishSetAside(s.cfg.DataRoot); err != nil {
+		return err
+	}
 	list, err := readUpgradeList(s.listPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		var records []LingerRecord
-		if records, err = s.cfg.Linger(); err != nil {
-			return fmt.Errorf("upgrade list: scan of the linger records: %w", err)
+		records, err := s.readDir(s.lingerDir())
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("upgrade list: %w: %w", errLingerScan, err)
 		}
 		list = &upgradeList{Written: time.Now(), Users: make(map[string]upgradeUser, len(records))}
-		for _, rec := range records {
-			list.Users[rec.SID] = upgradeUser{}
+		for _, record := range records {
+			if protocol.ValidSID(record.Name()) {
+				list.Users[record.Name()] = upgradeUser{}
+			}
 		}
-		err = writeUpgradeList(s.listPath(), list)
-	}
-	if err != nil {
+		if err := writeUpgradeList(s.listPath(), list); err != nil {
+			return fmt.Errorf("upgrade list: %w", err)
+		}
+	} else if err != nil {
 		return fmt.Errorf("upgrade list: %w", err)
 	}
 	s.list = list
@@ -136,6 +148,10 @@ func (s *UserStores) LoadUpgradeList() error {
 
 func (s *UserStores) listPath() string {
 	return filepath.Join(s.cfg.DataRoot, UpgradeListName)
+}
+
+func (s *UserStores) lingerDir() string {
+	return filepath.Join(s.cfg.DataRoot, "linger")
 }
 
 func readUpgradeList(path string) (*upgradeList, error) {
@@ -170,12 +186,17 @@ func writeUpgradeList(path string, list *upgradeList) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".levels-upgrade-*")
+	return writeWhole(path, append(data, '\n'))
+}
+
+// writeWhole replaces the file at path by one that is complete and on disk.
+func writeWhole(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".levels-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(append(data, '\n'))
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -253,6 +274,9 @@ func (s *UserStores) prepare(ctx context.Context, sid string, level protocol.Lev
 	account := s.account(sid)
 	account.mu.Lock()
 	defer account.mu.Unlock()
+	if err := s.finishSetAside(); err != nil {
+		return "", err
+	}
 	if level == protocol.LevelBackground {
 		if err := s.copyOnce(ctx, account, sid, tok, admin); err != nil {
 			return "", err
@@ -276,13 +300,15 @@ func (s *UserStores) account(sid string) *storeAccount {
 }
 
 // profileStore names the session manager's directory in the local application
-// data. Without an upgrade list only an account that lingers now can belong on
-// it; the others need not wait for another account's broken record.
+// data. While the linger records cannot be listed for a first upgrade list, an
+// account that has none is taken not to belong on it. Any other failure may
+// hide that the account is on the list, and is an error.
 func (s *UserStores) profileStore(sid string) (string, error) {
 	if err := s.LoadUpgradeList(); err != nil {
-		_, statErr := os.Lstat(filepath.Join(s.cfg.DataRoot, "linger", sid))
-		if errors.Is(statErr, fs.ErrNotExist) {
-			return profileStoreName, nil
+		if errors.Is(err, errLingerScan) {
+			if _, statErr := os.Lstat(filepath.Join(s.lingerDir(), sid)); errors.Is(statErr, fs.ErrNotExist) {
+				return profileStoreName, nil
+			}
 		}
 		return "", err
 	}
@@ -413,9 +439,45 @@ func (s *UserStores) copyError(sid string) string {
 // SetUserStoresAside renames the upgrade list and the stores in the data root,
 // adding suffix. A failed installation calls it, with the service stopped, when
 // it returns to a release without levels: that one goes on with the units in
-// the profiles, and a later upgrade then copies them afresh. The list goes
-// first, because a list without stores would count its units as copied.
+// the profiles, and a later upgrade then copies them afresh. When it is cut
+// short, UserStores finishes it before it uses a list or a store.
 func SetUserStoresAside(dataRoot, suffix string) error {
+	if err := finishSetAside(dataRoot); err != nil { // an earlier one
+		return err
+	}
+	for _, name := range []string{UpgradeListName, UserStoresDir} {
+		if _, err := os.Lstat(filepath.Join(dataRoot, name)); err == nil {
+			if err := writeWhole(filepath.Join(dataRoot, setAsideName), []byte(suffix)); err != nil {
+				return err
+			}
+			return finishSetAside(dataRoot)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *UserStores) finishSetAside() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return finishSetAside(s.cfg.DataRoot)
+}
+
+// finishSetAside does what is left of a recorded SetUserStoresAside.
+func finishSetAside(dataRoot string) error {
+	record := filepath.Join(dataRoot, setAsideName)
+	data, err := os.ReadFile(record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	suffix := string(data)
+	if suffix == "" || filepath.Base(suffix) != suffix {
+		return fmt.Errorf("%s: invalid suffix %q", record, suffix)
+	}
 	for _, name := range []string{UpgradeListName, UserStoresDir} {
 		path := filepath.Join(dataRoot, name)
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
@@ -424,8 +486,8 @@ func SetUserStoresAside(dataRoot, suffix string) error {
 			return err
 		}
 		if err := moveEntry(path, path+"."+suffix, false); err != nil {
-			return err
+			return fmt.Errorf("set aside after a rollback: %w", err)
 		}
 	}
-	return nil
+	return os.Remove(record)
 }

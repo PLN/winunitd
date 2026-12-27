@@ -59,8 +59,7 @@ type storesFixture struct {
 	*UserStores
 	t             *testing.T
 	root, profile string
-	linger        []LingerRecord
-	lingerErr     error
+	scanErr       error // of the linger records
 	runs          int
 	copy          func(dir string) *copyRun // replaces the copy when set
 }
@@ -69,17 +68,21 @@ func newStoresFixture(t *testing.T, lingering ...string) *storesFixture {
 	t.Helper()
 	f := &storesFixture{t: t, root: t.TempDir(), profile: t.TempDir()}
 	for _, sid := range lingering {
-		f.linger = append(f.linger, LingerRecord{SID: sid})
+		f.setLinger(sid, `{"sid":"`+sid+`"}`)
 	}
 	f.restart()
 	return f
+}
+
+func (f *storesFixture) setLinger(sid, record string) {
+	f.t.Helper()
+	writeTestFile(f.t, filepath.Join(f.root, "linger", sid), record)
 }
 
 // restart is a new service on the same data root.
 func (f *storesFixture) restart() {
 	f.UserStores = NewUserStores(UserStoresConfig{
 		DataRoot: f.root, Exe: "winunitd.exe",
-		Linger: func() ([]LingerRecord, error) { return f.linger, f.lingerErr },
 		Start: func(spec UserManagerSpec) (UserManagerProc, error) {
 			f.runs++
 			sid, dir, ok := StoreCopyArgs(UserManagerArgs(spec.SID, spec.ExtraArgs))
@@ -93,6 +96,12 @@ func (f *storesFixture) restart() {
 		},
 	})
 	f.fullRights = func(*UserToken) (bool, error) { return true, nil }
+	f.readDir = func(dir string) ([]os.DirEntry, error) {
+		if f.scanErr != nil {
+			return nil, f.scanErr
+		}
+		return os.ReadDir(dir)
+	}
 	f.prepareDir = func(_ context.Context, root, sid, name string, _ bool) error {
 		return os.MkdirAll(filepath.Join(root, UserStoresDir, sid, name), 0o755)
 	}
@@ -120,6 +129,7 @@ var aliceUnits = map[string]string{
 	"units/job.timer":                    "\xef\xbb\xbf[Timer]\nOnBootSec=1\n",
 	"enabled/timers.target/job.timer":    "job.timer\n",
 	"enabled/default.target/job.service": "job.service\n",
+	"enabled/boot.target/Job":            "job.service\n",
 	"runtime/timers/job.timer.json":      `{"version":2,"lastActual":"2026-01-02T03:04:05Z"}`,
 }
 
@@ -217,15 +227,14 @@ func TestExistingStoreIsNotOverwritten(t *testing.T) {
 	}
 }
 
-func TestUpgradeListIsWrittenOnceFromACompleteScan(t *testing.T) {
+func TestUpgradeListIsWrittenOnce(t *testing.T) {
 	f := newStoresFixture(t, aliceSID)
-	f.lingerErr = errors.New("1 invalid or unreadable linger records")
-	writeTestFile(t, filepath.Join(f.root, "linger", aliceSID), "{}")
+	f.scanErr = errors.New("the directory cannot be listed")
 	if err := f.LoadUpgradeList(); err == nil {
-		t.Fatal("an incomplete scan was accepted")
+		t.Fatal("a failed scan was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(f.root, UpgradeListName)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("an incomplete scan wrote a list: %v", err)
+		t.Fatalf("a failed scan wrote a list: %v", err)
 	}
 	for _, sid := range []string{aliceSID, bobSID} {
 		if _, err := f.start(sid, protocol.LevelBackground); err == nil {
@@ -241,11 +250,14 @@ func TestUpgradeListIsWrittenOnceFromACompleteScan(t *testing.T) {
 	}
 
 	// Nobody lingers at the upgrade: that is a list too.
-	f.linger, f.lingerErr = nil, nil
+	f.scanErr = nil
+	if err := os.RemoveAll(filepath.Join(f.root, "linger")); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.LoadUpgradeList(); err != nil {
 		t.Fatal(err)
 	}
-	f.linger = []LingerRecord{{SID: aliceSID}}
+	f.setLinger(aliceSID, "{}")
 	f.restart()
 	f.writeProfile()
 	f.mustStart(aliceSID, protocol.LevelBackground)
@@ -261,6 +273,37 @@ func TestUpgradeListIsWrittenOnceFromACompleteScan(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(f.root, UpgradeListName)); string(data) != "{" {
 		t.Fatalf("a broken list was replaced: %q", data)
+	}
+}
+
+// One broken record does not hold up the other accounts, and its own account
+// still gets its units once the record is repaired.
+func TestBrokenLingerRecordIsOnTheUpgradeList(t *testing.T) {
+	f := newStoresFixture(t, bobSID)
+	f.setLinger(aliceSID, "{")
+	f.setLinger(".linger-123", "a write that was cut short")
+	f.writeProfile()
+	if err := f.LoadUpgradeList(); err != nil {
+		t.Fatal(err)
+	}
+	f.setLinger(aliceSID, "{}")
+	f.restart()
+	f.mustStart(aliceSID, protocol.LevelBackground)
+	if got := readTree(t, f.store(aliceSID)); !maps.Equal(got, aliceUnits) {
+		t.Fatalf("copied %v", got)
+	}
+}
+
+// Linger was disabled after the upgrade, so only the list tells that the units
+// in the profile have moved to the background level.
+func TestSessionWaitsForAnUnreadableUpgradeList(t *testing.T) {
+	f := newStoresFixture(t)
+	writeTestFile(t, filepath.Join(f.root, UpgradeListName), "{")
+	if dir, err := f.start(aliceSID, protocol.LevelSession); err == nil {
+		t.Fatalf("session started in %s", dir)
+	}
+	if _, err := f.UnitFilesPresent(&UserToken{Info: UserInfo{SID: aliceSID, LocalAppData: f.profile}}); err == nil {
+		t.Fatal("the probe looked for unit files without knowing where")
 	}
 }
 
@@ -286,6 +329,37 @@ func TestStoresSetAsideAreCopiedAfresh(t *testing.T) {
 	aside := filepath.Join(f.root, UserStoresDir+".rolled-back-1", aliceSID, "background")
 	if got := readTree(t, aside); !maps.Equal(got, aliceUnits) {
 		t.Fatalf("the stores set aside hold %v", got)
+	}
+}
+
+// The rollback could rename the list and not the stores. The old release then
+// changed the units in the profile.
+func TestInterruptedSetAsideIsFinishedFirst(t *testing.T) {
+	f := newStoresFixture(t, aliceSID)
+	f.writeProfile()
+	f.mustStart(aliceSID, protocol.LevelBackground)
+	inTheWay := filepath.Join(f.root, UserStoresDir+".rolled-back-1")
+	writeTestFile(t, filepath.Join(inTheWay, "file"), "")
+	if err := SetUserStoresAside(f.root, "rolled-back-1"); err == nil {
+		t.Fatal("the stores were renamed over another directory")
+	}
+	want := maps.Clone(aliceUnits)
+	want["units/later.service"] = "later"
+	writeTestFile(t, filepath.Join(f.profile, "winunitd", "units", "later.service"), "later")
+
+	f.restart()
+	for _, level := range []protocol.Level{protocol.LevelBackground, protocol.LevelSession, protocol.LevelSessionAdmin} {
+		if _, err := f.start(aliceSID, level); err == nil {
+			t.Errorf("%s started beside stores that are to be set aside", level)
+		}
+	}
+	if err := os.RemoveAll(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	f.mustStart(aliceSID, protocol.LevelSessionAdmin)
+	f.mustStart(aliceSID, protocol.LevelBackground)
+	if got := readTree(t, f.store(aliceSID)); !maps.Equal(got, want) {
+		t.Fatalf("copied %v", got)
 	}
 }
 
