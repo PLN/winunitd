@@ -37,9 +37,9 @@ const (
 	maxCopyErrorBytes   = 4096
 )
 
-// errLingerScan means that there is no upgrade list yet, and that the linger
-// records could not be listed to write it.
-var errLingerScan = errors.New("scan of the linger records")
+// errNoUpgradeList means that there is no upgrade list yet and that it could not
+// be made: the linger records could not be listed, or the file not written.
+var errNoUpgradeList = errors.New("the first list could not be made")
 
 // StoreRefusedError says why a level's manager has no base directory it may
 // use, and so may not be started.
@@ -128,7 +128,7 @@ func (s *UserStores) LoadUpgradeList() error {
 	if errors.Is(err, fs.ErrNotExist) {
 		records, err := s.readDir(s.lingerDir())
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("upgrade list: %w: %w", errLingerScan, err)
+			return fmt.Errorf("upgrade list: %w: %w", errNoUpgradeList, err)
 		}
 		list = &upgradeList{Written: time.Now(), Users: make(map[string]upgradeUser, len(records))}
 		for _, record := range records {
@@ -137,7 +137,7 @@ func (s *UserStores) LoadUpgradeList() error {
 			}
 		}
 		if err := writeUpgradeList(s.listPath(), list); err != nil {
-			return fmt.Errorf("upgrade list: %w", err)
+			return fmt.Errorf("upgrade list: %w: %w", errNoUpgradeList, err)
 		}
 	} else if err != nil {
 		return fmt.Errorf("upgrade list: %w", err)
@@ -300,12 +300,12 @@ func (s *UserStores) account(sid string) *storeAccount {
 }
 
 // profileStore names the session manager's directory in the local application
-// data. While the linger records cannot be listed for a first upgrade list, an
-// account that has none is taken not to belong on it. Any other failure may
-// hide that the account is on the list, and is an error.
+// data. While the first upgrade list cannot be made, an account that has no
+// linger record is taken not to belong on it. Any other failure may hide that
+// the account is on the list, and is an error.
 func (s *UserStores) profileStore(sid string) (string, error) {
 	if err := s.LoadUpgradeList(); err != nil {
-		if errors.Is(err, errLingerScan) {
+		if errors.Is(err, errNoUpgradeList) {
 			if _, statErr := os.Lstat(filepath.Join(s.lingerDir(), sid)); errors.Is(statErr, fs.ErrNotExist) {
 				return profileStoreName, nil
 			}
