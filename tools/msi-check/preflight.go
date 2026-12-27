@@ -14,13 +14,14 @@ import (
 )
 
 // Mutable data directories under the machine data root. They are permanent
-// MSI directory components and must not contain file components. Repair
+// MSI directory components and must not contain file components; users and
+// levels are no components at all, the manager creates them. Repair
 // does not reapply ACLs on these directories and must not follow a reparse
 // point into them. Packaging does not rewrite the files inside: unit text,
 // enable records, journals, timer state, and linger records stay as they
 // are. A format change needs an explicit migration. MSI rollback does not
 // undo an application-data migration.
-var mutableDataDirs = []string{"units", "enabled", "journal", "runtime", "linger", "daemon"}
+var mutableDataDirs = []string{"units", "enabled", "journal", "runtime", "linger", "daemon", "users", "levels"}
 
 const (
 	modeInstall   = "install"

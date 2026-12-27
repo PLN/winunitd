@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
@@ -33,6 +35,8 @@ type savedServiceState struct {
 	Transaction string
 	Running     bool
 	Policy      savedPolicy
+	// LevelsAside tells rollback to set the stores of user levels aside.
+	LevelsAside bool
 }
 
 func serviceTransaction(args []string) error {
@@ -71,8 +75,12 @@ func serviceTransaction(args []string) error {
 		if op == "service-complete" {
 			return completeService(saved)
 		}
-		if op == "service-rollback" && saved.Policy.Exists {
-			if err := rollbackService(saved); err != nil {
+		if op == "service-rollback" {
+			_, dataDir, err := standardProductDirs()
+			if err != nil {
+				return err
+			}
+			if err := rollbackService(saved, dataDir); err != nil {
 				return err
 			}
 		}
@@ -152,6 +160,9 @@ func prepareService(statePath, token, installDir, dataDir, mode, upgrade string)
 	s, err := m.OpenService(runtime.ServiceName)
 	saved := savedServiceState{Version: serviceStateVersion, Transaction: token}
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		if saved.LevelsAside, err = rollbackSetsLevelsAside(installDir, dataDir); err != nil {
+			return err
+		}
 		if err := writeServiceState(statePath, saved); err != nil {
 			return err
 		}
@@ -185,6 +196,9 @@ func prepareService(statePath, token, installDir, dataDir, mode, upgrade string)
 		if err := legacyStopPreflight(context.Background(), release, dataDir); err != nil {
 			return err
 		}
+	}
+	if saved.LevelsAside, err = rollbackSetsLevelsAside(installDir, dataDir); err != nil {
+		return err
 	}
 	saved.Running = st.State == svc.Running
 	saved.Policy.Version = 1
@@ -378,7 +392,71 @@ func payloadInUse(path string) (bool, error) {
 	return false, windows.CloseHandle(handle)
 }
 
-func rollbackService(saved savedServiceState) error {
+// firstLevelsRelease is the first release whose user managers have levels, as
+// the high half of a file version.
+const firstLevelsRelease = 0<<16 | 7
+
+// rollbackSetsLevelsAside decides before anything changes whether a rollback
+// of this transaction sets the stores of user levels aside: it does when it
+// returns to a release without levels. Where no installed manager tells its
+// release, stores that are already there belong to an earlier installation, or
+// to a damaged one, and stay.
+func rollbackSetsLevelsAside(installDir, dataDir string) (bool, error) {
+	version, err := installedFileVersion(filepath.Join(installDir, "bin", "winunitd.exe"))
+	if err != nil {
+		return false, fmt.Errorf("version of the installed manager: %w", err)
+	}
+	if version != 0 {
+		return version < firstLevelsRelease, nil
+	}
+	for _, name := range []string{runtime.UpgradeListName, runtime.UserStoresDir} {
+		if _, err := os.Lstat(filepath.Join(dataDir, name)); err == nil {
+			return false, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// installedFileVersion is the high half of the file version of exe, or zero
+// when there is no such file or it has no version.
+func installedFileVersion(exe string) (uint32, error) {
+	size, err := windows.GetFileVersionInfoSize(exe, nil)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) ||
+		errors.Is(err, windows.ERROR_RESOURCE_TYPE_NOT_FOUND) || errors.Is(err, windows.ERROR_RESOURCE_DATA_NOT_FOUND) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	block := make([]byte, size)
+	if err := windows.GetFileVersionInfo(exe, 0, size, unsafe.Pointer(&block[0])); err != nil {
+		return 0, err
+	}
+	var info *windows.VS_FIXEDFILEINFO
+	if err := windows.VerQueryValue(unsafe.Pointer(&block[0]), `\`, unsafe.Pointer(&info), &size); err != nil {
+		return 0, err
+	}
+	version := info.FileVersionMS
+	goruntime.KeepAlive(block) // info points into it
+	return version, nil
+}
+
+// rollbackService runs after MSI restored the files and the registration.
+func rollbackService(saved savedServiceState, dataDir string) error {
+	setAside := func() error {
+		if !saved.LevelsAside {
+			return nil
+		}
+		if err := runtime.SetUserStoresAside(dataDir, "rolled-back-"+saved.Transaction); err != nil {
+			return fmt.Errorf("set the stores of user levels aside: %w", err)
+		}
+		return nil
+	}
+	if !saved.Policy.Exists {
+		return setAside() // no service was installed before
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -394,6 +472,11 @@ func rollbackService(saved savedServiceState) error {
 	if err := ensureStopped(s); err != nil {
 		return err
 	}
+	// Stores that cannot be set aside do not keep the old service from running.
+	return errors.Join(setAside(), restoreService(s, saved))
+}
+
+func restoreService(s *mgr.Service, saved savedServiceState) error {
 	if err := restorePolicy(s, saved.Policy); err != nil {
 		return err
 	}

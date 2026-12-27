@@ -264,6 +264,31 @@ func TestUpgradeListIsWrittenOnceFromACompleteScan(t *testing.T) {
 	}
 }
 
+// A failed installation returned to a release without levels, which changed the
+// units in the profile before the next attempt.
+func TestStoresSetAsideAreCopiedAfresh(t *testing.T) {
+	f := newStoresFixture(t, aliceSID)
+	f.writeProfile()
+	f.mustStart(aliceSID, protocol.LevelBackground)
+	for _, suffix := range []string{"rolled-back-1", "rolled-back-2"} { // the second finds nothing
+		if err := SetUserStoresAside(f.root, suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := maps.Clone(aliceUnits)
+	want["units/later.service"] = "later"
+	writeTestFile(t, filepath.Join(f.profile, "winunitd", "units", "later.service"), "later")
+	f.restart()
+	f.mustStart(aliceSID, protocol.LevelBackground)
+	if got := readTree(t, f.store(aliceSID)); !maps.Equal(got, want) {
+		t.Fatalf("copied %v", got)
+	}
+	aside := filepath.Join(f.root, UserStoresDir+".rolled-back-1", aliceSID, "background")
+	if got := readTree(t, aside); !maps.Equal(got, aliceUnits) {
+		t.Fatalf("the stores set aside hold %v", got)
+	}
+}
+
 func TestLevelsHaveTheirOwnDirectories(t *testing.T) {
 	f := newStoresFixture(t, aliceSID)
 	for _, c := range []struct {

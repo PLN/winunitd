@@ -409,3 +409,23 @@ func (s *UserStores) copyError(sid string) string {
 	}
 	return strings.TrimSpace(string(data))
 }
+
+// SetUserStoresAside renames the upgrade list and the stores in the data root,
+// adding suffix. A failed installation calls it, with the service stopped, when
+// it returns to a release without levels: that one goes on with the units in
+// the profiles, and a later upgrade then copies them afresh. The list goes
+// first, because a list without stores would count its units as copied.
+func SetUserStoresAside(dataRoot, suffix string) error {
+	for _, name := range []string{UpgradeListName, UserStoresDir} {
+		path := filepath.Join(dataRoot, name)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := moveEntry(path, path+"."+suffix, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
