@@ -580,6 +580,7 @@ func (m *Manager) Status(name string) (*protocol.StatusResult, error) {
 	}
 	if st, ok := m.skippedStatusLocked(core.NormalizeName(strings.TrimSpace(name))); ok {
 		m.mu.Unlock()
+		m.nameLevel(&st)
 		return &protocol.StatusResult{Unit: &st}, nil
 	}
 	rt, err := m.lookup(name)
@@ -595,7 +596,14 @@ func (m *Manager) Status(name string) (*protocol.StatusResult, error) {
 	m.overlaySCM(&st, svcName)
 	m.overlayTask(&st, taskName)
 	m.overlayTimer(&st)
+	m.nameLevel(&st)
 	return &protocol.StatusResult{Unit: &st}, nil
+}
+
+func (m *Manager) nameLevel(st *protocol.UnitStatus) {
+	if level := m.cfg.Level; level != nil {
+		st.Level, st.InstanceID = level.Level, level.InstanceID
+	}
 }
 
 func (m *Manager) overlayDaemonLog(ms *protocol.MachineStatus) {
@@ -649,6 +657,11 @@ func (m *Manager) machineLocked() *protocol.MachineStatus {
 	ms := &protocol.MachineStatus{State: "running", ConfigRevision: m.configRevision, NativeProbes: len(m.nativeProbes), AdmissionHold: m.cfg.AdmissionHold, ConfigError: m.configError}
 	if m.configError != "" || len(m.skipped) != 0 || len(m.unusable) != 0 || len(m.idle) != 0 {
 		ms.State = "degraded"
+	}
+	if level := m.cfg.Level; level != nil {
+		ms.Level, ms.InstanceID = level.Level, level.InstanceID
+		ms.ManagerLogon, ms.ManagerLogonSession = level.Logon, level.LogonSession
+		ms.FullRights = &level.FullRights
 	}
 	for name, rt := range m.units {
 		ms.UnitsLoaded++

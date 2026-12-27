@@ -51,12 +51,16 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "test daemon requires an isolated user endpoint and user-manager mode")
 			os.Exit(2)
 		}
-		listenUserControl = func(sid string) (net.Listener, error) {
-			sddl, err := protocol.UserPipeSDDL(sid)
-			if err != nil {
-				return nil, err
+		listenUserPipe = func(production, sid string, protected bool) (net.Listener, error) {
+			for _, level := range protocol.Levels {
+				if production == protocol.UserLevelPipeName(sid, level) {
+					return protocol.ListenUserPipe(levelTestPipe(name, level), sid, protected)
+				}
 			}
-			return protocol.ListenPipeSDDL(name, sddl)
+			return protocol.ListenUserPipe(name, sid, protected)
+		}
+		if value := os.Getenv("WINUNITD_TEST_ADMINISTRATORS"); value != "" {
+			administratorsEnabled = func() (bool, error) { return value == "1", nil }
 		}
 		if path := os.Getenv("WINUNITD_TEST_STOP_FILE"); path != "" {
 			userStopRequested = func() (<-chan struct{}, error) { return fileAppears(path), nil }
@@ -98,13 +102,13 @@ func (stuckListener) Addr() net.Addr            { return &net.UnixAddr{Name: "st
 func serveWithStuckListener(base string) int {
 	endpointCloseLimit = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
-	listenUserControl = func(string) (net.Listener, error) {
+	listenUserPipe = func(string, string, bool) (net.Listener, error) {
 		time.AfterFunc(100*time.Millisecond, cancel)
 		return stuckListener{}, nil
 	}
 	sid, err := protocol.CurrentUserSID()
 	if err == nil {
-		err = serveUser(ctx, sid, base, os.Stderr)
+		err = serveUser(ctx, sid, base, nil, os.Stderr)
 	}
 	fmt.Println("returned:", err)
 	return 0
@@ -138,6 +142,10 @@ const testUserPipePrefix = `\\.\pipe\winunitd-test\user\`
 func newTestUserPipe() string {
 	return testUserPipePrefix + rand.Text()
 }
+
+// levelTestPipe is the pipe of a level beside pipe, which stands for the name
+// without a level.
+func levelTestPipe(pipe string, level protocol.Level) string { return pipe + "-" + string(level) }
 
 func TestTestDaemonRejectsProductionEndpoints(t *testing.T) {
 	for _, name := range []string{"", protocol.DefaultPipeName, protocol.UserPipeName("S-1-5-21-1-2-3-1001"), testUserPipePrefix} {

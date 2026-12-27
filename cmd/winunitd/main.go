@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 
 	"github.com/PLN/winunitd/internal/manager"
 	"github.com/PLN/winunitd/internal/protocol"
@@ -22,6 +24,8 @@ Usage:
   winunitd [--version]
   winunitd [--base-dir DIR]
   winunitd --user-manager SID [--base-dir DIR]
+  winunitd --user-manager SID --level LEVEL --base-dir DIR
+           [--instance ID] [--logon LOGON] [--logon-session N]
   winunitd install [--base-dir DIR]
   winunitd uninstall
   winunitd floor show|check|set|clear [--base-dir DIR]   (see winunitd floor --help)
@@ -72,12 +76,58 @@ Flags:
                          Default: %ProgramData%\winunitd (system) or
                          %LOCALAPPDATA%\winunitd (user manager)
   --user-manager SID     Run as the per-user manager for SID (not an SCM service)
+  --level LEVEL          Level of the user manager: background, session or session-admin.
+                         It then listens on \\.\pipe\winunitd\user\<SID>\<LEVEL>\control.
+                         background and session-admin with Administrators enabled admit
+                         only SYSTEM and elevated processes, and refuse a --base-dir that
+                         others can change
+  --instance ID          With --level: what status reports as this start of the manager
+  --logon LOGON          With --level: the logon it runs on, s4u or session
+  --logon-session N      With --level: the session of that logon
   -h, --help             Show this help
   --version              Print the binary version and exit
 `
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// levelFlags adds the flags that describe a level of a user manager to fs. After
+// parsing, the returned function gives that level, or nil when none was named.
+func levelFlags(fs *flag.FlagSet) func(userSID string) (*manager.UserLevel, error) {
+	var level manager.UserLevel
+	fs.Func("level", "level of the user manager", func(value string) (err error) {
+		level.Level, err = protocol.ParseLevel(value)
+		return err
+	})
+	fs.StringVar(&level.InstanceID, "instance", "", "ID of this start of the user manager")
+	fs.Func("logon", "logon of the user manager", func(value string) error {
+		if value != protocol.LevelLogonS4U && value != protocol.LevelLogonSession {
+			return fmt.Errorf("use %s or %s", protocol.LevelLogonS4U, protocol.LevelLogonSession)
+		}
+		level.Logon = value
+		return nil
+	})
+	fs.Func("logon-session", "session of that logon", func(value string) error {
+		session, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return err
+		}
+		id := uint32(session)
+		level.LogonSession = &id
+		return nil
+	})
+	return func(userSID string) (*manager.UserLevel, error) {
+		switch {
+		case level == manager.UserLevel{}:
+			return nil, nil
+		case level.Level == "":
+			return nil, errors.New("--instance, --logon and --logon-session need --level")
+		case userSID == "":
+			return nil, errors.New("--level needs --user-manager")
+		}
+		return &level, nil
+	}
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -110,6 +160,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	baseDir := fs.String("base-dir", manager.DefaultBaseDir(), "data directory")
 	userSID := fs.String("user-manager", "", "run as per-user manager for SID")
+	level := levelFlags(fs)
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
 	}
@@ -125,6 +176,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			baseSet = true
 		}
 	})
+
+	userLevel, err := level(*userSID)
+	if err != nil {
+		fmt.Fprintf(stderr, "winunitd: %v\n", err)
+		return 2
+	}
 
 	switch cmd {
 	case "install":
@@ -159,7 +216,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if err := serveUser(ctx, *userSID, dir, stderr); err != nil && !runtime.IsCancellation(err) {
+		if err := serveUser(ctx, *userSID, dir, userLevel, stderr); err != nil && !runtime.IsCancellation(err) {
 			fmt.Fprintf(stderr, "winunitd: %v\n", err)
 			return 1
 		}

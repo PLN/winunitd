@@ -28,6 +28,10 @@ func (m *Manager) Capabilities() *protocol.CapabilitiesResult {
 	}
 	p := platformCapabilities()
 	features := capability.WorkloadFeatures()
+	if m.cfg.Level != nil {
+		features = append(features, protocol.FeatureUserLevels)
+		slices.Sort(features)
+	}
 	methods := slices.DeleteFunc(slices.Clone(protocol.Methods), func(name string) bool {
 		return slices.Contains(controlMethods, name)
 	})
