@@ -84,6 +84,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "floor" {
 		return runFloor(args[1:], stdout, stderr, floorEnv{build: runningBuild(), stopped: systemStopped})
 	}
+	if code, ok := runStoreCopy(args, stderr); ok {
+		return code
+	}
 	for _, a := range args {
 		switch a {
 		case "-h", "-help", "--help":

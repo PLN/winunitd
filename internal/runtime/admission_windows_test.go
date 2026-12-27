@@ -59,7 +59,7 @@ func TestAdmissionDirectoryPresenceAndReparse(t *testing.T) {
 func TestAdmissionNativeProbeIdentityAndDeadlineOwnership(t *testing.T) {
 	user := testUserToken(t)
 	base := t.TempDir()
-	dir := filepath.Join(base, "winunitd", "units")
+	dir := filepath.Join(base, "units")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
