@@ -165,17 +165,22 @@ func TestLevelManagerRefusesWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, level, administrators, want string }{
-		{"background in an unprotected directory", "background", "1", "unsafe data directory for level background"},
-		{"session-admin in an unprotected directory", "session-admin", "1", "unsafe data directory for level session-admin"},
-		{"session-admin without full rights", "session-admin", "0", "Administrators enabled"},
+	for _, tc := range []struct{ name, level, administrators, base, want string }{
+		{"background in an unprotected directory", "background", "1", "", "unsafe data directory for level background"},
+		{"session-admin in an unprotected directory", "session-admin", "1", "", "unsafe data directory for level session-admin"},
+		{"session-admin without full rights", "session-admin", "0", "", "Administrators enabled"},
+		{"background in a relative directory", "background", "1", "store", "absolute --base-dir"},
+		{"background of a standard user in a relative directory", "background", "0", "store", "absolute --base-dir"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base := t.TempDir()
+			base, flag := t.TempDir(), tc.base
+			if flag == "" {
+				flag = base
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			out, err := levelManagerCommand(ctx, t, newTestUserPipe(), sid, t.TempDir(), tc.administrators,
-				"--base-dir", base, "--level", tc.level).CombinedOutput()
+				"--base-dir", flag, "--level", tc.level).CombinedOutput()
 			if err == nil || ctx.Err() != nil || !strings.Contains(string(out), tc.want) {
 				t.Errorf("manager did not refuse: %v: %s", err, out)
 			}

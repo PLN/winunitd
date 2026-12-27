@@ -60,9 +60,15 @@ func TestOldNameIsTriedUntilTheManagerEnds(t *testing.T) {
 				return ctx.Err()
 			},
 			report: func(reason string) { reports = append(reports, reason) },
+			tried:  make(chan struct{}),
 		}
 		ended := make(chan error, 1)
 		go func() { ended <- old.run(ctx) }()
+		// Boot waits for this one.
+		<-old.tried
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("first try reported after %v", waited)
+		}
 		time.Sleep(20 * oldNameRetry)
 		synctest.Wait()
 		select {

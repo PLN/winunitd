@@ -23,6 +23,7 @@ type oldName struct {
 	listen  func() (net.Listener, error)
 	serve   func(context.Context, net.Listener) error
 	report  func(reason string)
+	tried   chan struct{} // closed after the first try, before serving
 }
 
 // run takes the name when it is free and may be taken, and serves it until ctx
@@ -30,9 +31,17 @@ type oldName struct {
 // depend on this name.
 func (o oldName) run(ctx context.Context) error {
 	last := ""
-	for {
-		if o.mayTake() {
-			lis, err := o.listen()
+	for first := true; ; first = false {
+		var lis net.Listener
+		var err error
+		may := o.mayTake()
+		if may {
+			lis, err = o.listen()
+		}
+		if first {
+			close(o.tried)
+		}
+		if may {
 			if err == nil {
 				last = ""
 				err = o.serve(ctx, lis)
