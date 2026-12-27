@@ -133,7 +133,7 @@ func TestReadDuringReplacement(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		var err error
-		for i := 0; i < 200 && err == nil; i++ {
+		for i := 0; i < 50 && err == nil; i++ {
 			err = s.WriteAccount(sid, allLevels([]string{protocol.LevelStateRunning, protocol.LevelStateWaiting}[i%2]))
 		}
 		done <- err

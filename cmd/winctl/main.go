@@ -16,6 +16,7 @@ import (
 	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/unit"
+	"github.com/PLN/winunitd/internal/userlevel"
 	"github.com/PLN/winunitd/internal/version"
 )
 
@@ -26,6 +27,7 @@ Usage:
   winctl [--version]
   winctl [--user | --user=<user>] <command> [args]
   winctl <command> [--user | --user=<user>] [args]
+  winctl --user[=<user>] --level=<level> <command> [args]
 
 Commands:
   start <unit>        Start a unit
@@ -59,12 +61,17 @@ Commands:
                       (Administrators, system pipe)
   disable-linger <user>
                       Stop lingering for a user (Administrators, system pipe)
+  levels [<user>]     Show the state of a user's background, session and
+                      session-admin managers
 
 Commands other than migrate and verify-on-a-file-path talk to winunitd over
 \\.\pipe\winunitd\control. --user talks to
 \\.\pipe\winunitd\user\<SID>\control for the current user, and
 --user=<user> (DOMAIN\name, name or SID) talks to that user's manager, for
 administrators and LocalSystem. --user is accepted before or after the verb.
+--level with it talks to \\.\pipe\winunitd\user\<SID>\<level>\control and to no
+other manager; without it, a lingering user's background manager answers, and
+the session manager of any other user.
 enable-linger / disable-linger always use the system pipe. Maintenance uses the separate
 \\.\pipe\winunitd\maintenance endpoint so ordinary connections cannot consume
 its capacity; the broker and client must both support this endpoint.
@@ -72,6 +79,8 @@ its capacity; the broker and client must both support this endpoint.
 Flags:
   --user          Talk to the per-user manager (current user SID)
   --user=<user>   Talk to that user's manager (administrators, LocalSystem)
+  --level=<level> Talk to the user's manager of that level: background, session
+                  or session-admin (see winctl levels --help)
   -h, --help      Show this help
   --version       Print the binary version and exit
 `
@@ -147,10 +156,16 @@ type cli struct {
 	user     bool
 	// userTarget is the --user=<user> name or SID; empty means the caller.
 	userTarget    string
-	userTargetSID string                                                  // resolved on first use
-	lookupSID     func(name string) (string, error)                       // tests
-	userSIDDial   func(ctx context.Context, sid string) (net.Conn, error) // tests
-	followStop    <-chan struct{}                                         // tests: close to end --follow after a poll
+	userTargetSID string // resolved on first use
+	// level is the --level=<level> of that user; empty means the manager that
+	// the pipe name without a level reaches.
+	level       protocol.Level
+	currentSID  func() (string, error)                                                        // tests
+	levelDial   func(ctx context.Context, sid string, level protocol.Level) (net.Conn, error) // tests
+	levelStates func(ctx context.Context, sid string) ([]userlevel.LevelState, error)         // tests
+	lookupSID   func(name string) (string, error)                                             // tests
+	userSIDDial func(ctx context.Context, sid string) (net.Conn, error)                       // tests
+	followStop  <-chan struct{}                                                               // tests: close to end --follow after a poll
 }
 
 func main() {
@@ -198,7 +213,15 @@ func (c *cli) run(args []string) int {
 		fmt.Fprintf(c.stderr, "winctl: %v\n", err)
 		return 2
 	}
-	c.user, c.userTarget = user, target
+	level, rest, err := extractLevelFlag(rest)
+	if err == nil && level != "" && !user {
+		err = errors.New("--level needs --user or --user=<user>")
+	}
+	if err != nil {
+		fmt.Fprintf(c.stderr, "winctl: %v\n", err)
+		return 2
+	}
+	c.user, c.userTarget, c.level = user, target, level
 	args = rest
 
 	if len(args) == 0 || isHelpFlag(args[0]) {
@@ -221,6 +244,8 @@ func (c *cli) run(args []string) int {
 			fmt.Fprint(c.stdout, statusUsage)
 		case "capabilities":
 			fmt.Fprint(c.stdout, capabilitiesUsage)
+		case "levels":
+			fmt.Fprint(c.stdout, levelsUsage)
 		default:
 			fmt.Fprint(c.stdout, usage)
 		}
@@ -268,6 +293,8 @@ func (c *cli) run(args []string) int {
 		return c.lingerCmd(rest, protocol.MethodEnableLinger)
 	case "disable-linger":
 		return c.lingerCmd(rest, protocol.MethodDisableLinger)
+	case "levels":
+		return c.levels(rest)
 	default:
 		fmt.Fprintf(c.stderr, "winctl: unknown command %q\n\n", cmd)
 		fmt.Fprint(c.stderr, usage)
@@ -325,25 +352,12 @@ func extractUserFlag(args []string) (user bool, target string, rest []string, er
 	return bare || target != "", target, rest, nil
 }
 
-// targetUserDial dials the named user's manager. A SID is used as given; a
-// name resolves on this machine once per command.
+// targetUserDial dials the named user's manager.
 func (c *cli) targetUserDial(ctx context.Context) (net.Conn, error) {
-	if c.userTargetSID == "" {
-		if protocol.ValidSID(c.userTarget) {
-			c.userTargetSID = c.userTarget
-		} else {
-			lookup := c.lookupSID
-			if lookup == nil {
-				lookup = lookupUserSID
-			}
-			sid, err := lookup(c.userTarget)
-			if err != nil {
-				return nil, err
-			}
-			c.userTargetSID = sid
-		}
+	sid, err := c.targetSID()
+	if err != nil {
+		return nil, err
 	}
-	sid := c.userTargetSID
 	dial := c.userSIDDial
 	if dial == nil {
 		dial = defaultUserSIDDial
@@ -374,6 +388,9 @@ func (c *cli) call(fn func(context.Context, *protocol.Client) error) error {
 		if c.userTarget != "" {
 			dial = c.targetUserDial
 		}
+		if c.level != "" {
+			dial = c.levelTargetDial
+		}
 		if dial == nil {
 			dial = defaultUserDial
 		}
@@ -383,6 +400,9 @@ func (c *cli) call(fn func(context.Context, *protocol.Client) error) error {
 	}
 	conn, err := dial(ctx)
 	if err != nil {
+		if c.level != "" {
+			return withHint(fmt.Errorf("cannot connect to winunitd user manager: %w", err), levelHint(c.level, err))
+		}
 		if c.user && errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("cannot connect to winunitd user manager: %w (no manager runs for that user; one starts at sign-in for admitted users or with enable-linger)", err)
 		}
@@ -922,6 +942,22 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		if m.ConfigIssuesOmitted != 0 {
 			fmt.Fprintf(c.stdout, "  ConfigIssue: %d more, see winctl list-units\n", m.ConfigIssuesOmitted)
 		}
+		if m.Level != "" {
+			fmt.Fprintf(c.stdout, "  Level: %s\n", m.Level)
+		}
+		if m.ManagerLogon != "" {
+			var session uint32
+			if m.ManagerLogonSession != nil {
+				session = *m.ManagerLogonSession
+			}
+			fmt.Fprintf(c.stdout, "  Logon: %s\n", managerLogon(m.ManagerLogon, session))
+		}
+		if m.FullRights != nil {
+			fmt.Fprintf(c.stdout, "  Rights: %s\n", rights(*m.FullRights))
+		}
+		if m.InstanceID != "" {
+			fmt.Fprintf(c.stdout, "  InstanceID: %s\n", m.InstanceID)
+		}
 		if m.UnitDirectory != "" {
 			fmt.Fprintf(c.stdout, "  UnitDirectory: %s\n", m.UnitDirectory)
 		}
@@ -975,6 +1011,9 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 		if m.UserAdmissionError != "" {
 			fmt.Fprintf(c.stdout, "  UserAdmissionError: %s\n", m.UserAdmissionError)
 		}
+		if m.UserLevelsError != "" {
+			fmt.Fprintf(c.stdout, "  UserLevelsError: %s\n", m.UserLevelsError)
+		}
 		for _, f := range m.UserSessionFailures {
 			who := fmt.Sprintf("session %d", f.SessionID)
 			if f.SID != "" {
@@ -1012,6 +1051,20 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 					fmt.Fprintf(c.stdout, "; %s", r.Error)
 				}
 				fmt.Fprintln(c.stdout)
+			}
+		}
+		for _, account := range m.UserLevels {
+			fmt.Fprintf(c.stdout, "  Levels of %s:\n", account.SID)
+			for _, level := range protocol.Levels {
+				status, ok := account.Levels[level]
+				if !ok {
+					continue
+				}
+				line := fmt.Sprintf("          %s: %s", level, status.State)
+				if detail := levelDetail(userlevel.StateOf(level, status)); detail != "" {
+					line += "; " + detail
+				}
+				fmt.Fprintln(c.stdout, line)
 			}
 		}
 		return 0
@@ -1095,6 +1148,12 @@ func (c *cli) printStatus(st *protocol.StatusResult) int {
 			fmt.Fprintf(c.stdout, "      Logon: session %d\n", u.UserSession)
 		default:
 			fmt.Fprintf(c.stdout, "      Logon: %s\n", u.UserLogon)
+		}
+		if u.Level != "" {
+			fmt.Fprintf(c.stdout, "      Level: %s\n", u.Level)
+		}
+		if u.InstanceID != "" {
+			fmt.Fprintf(c.stdout, "InstanceID=%s\n", u.InstanceID)
 		}
 		if u.InvocationID != "" {
 			fmt.Fprintf(c.stdout, "InvocationID=%s\n", u.InvocationID)

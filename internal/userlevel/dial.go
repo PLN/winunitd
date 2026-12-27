@@ -210,7 +210,7 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 	for _, level := range protocol.Levels {
 		switch {
 		case account != nil:
-			states = append(states, levelState(level, account.Levels[level]))
+			states = append(states, StateOf(level, account.Levels[level]))
 		case level == protocol.LevelSession && service.SessionAdmission == protocol.SessionAdmissionUnitFiles:
 			states = append(states, LevelState{Level: level, State: protocol.LevelStateNotSignedIn, Code: protocol.LevelCodeNoSession,
 				Reason: "the service has not seen this account sign in"})
@@ -226,14 +226,14 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 // there. The system endpoint admits administrators only; the account's own
 // manager answers the account too.
 func (l *locator) withoutRecord(ctx context.Context, sid string, missing error) error {
-	reasons := []error{missing}
+	reasons := fmt.Errorf("%w: %w", ErrAvailabilityUnknown, missing)
 	for _, dial := range []func(context.Context) (net.Conn, error){
 		l.dialSystem,
 		func(ctx context.Context) (net.Conn, error) { return l.dialUser(ctx, sid) },
 	} {
 		older, err := isOlder(ctx, dial)
 		if err != nil {
-			reasons = append(reasons, err)
+			reasons = fmt.Errorf("%w; %w", reasons, err)
 			continue
 		}
 		if older {
@@ -241,7 +241,7 @@ func (l *locator) withoutRecord(ctx context.Context, sid string, missing error) 
 		}
 		return fmt.Errorf("%w: winunitd has not finished starting: %w", ErrAvailabilityUnknown, missing)
 	}
-	return fmt.Errorf("%w: %w", ErrAvailabilityUnknown, errors.Join(reasons...))
+	return reasons
 }
 
 // isOlder reports whether the manager that answers predates levels. An error

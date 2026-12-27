@@ -33,7 +33,8 @@ type LevelState struct {
 	FullRights   *bool  // nil while not known
 }
 
-func levelState(level protocol.Level, status protocol.LevelStatus) LevelState {
+// StateOf is the record of one level as a LevelState.
+func StateOf(level protocol.Level, status protocol.LevelStatus) LevelState {
 	state := LevelState{
 		Level: level, State: status.State, Code: status.Code, Reason: status.Reason,
 		InstanceID: status.InstanceID, PID: status.PID, Logon: status.Logon, FullRights: status.FullRights,
