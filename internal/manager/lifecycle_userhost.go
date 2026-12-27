@@ -270,5 +270,5 @@ func (h *UserHost) sealShutdownLocked() {
 // Caller holds h.mu. Even pre-launch token failures receive a distinct attempt ID.
 func (h *UserHost) newUserInstanceLocked(key userKey, delay time.Duration, now time.Time) *userInstance {
 	h.instanceSequence++
-	return &userInstance{id: fmt.Sprintf("%s/%d", h.hostID, h.instanceSequence), key: key, admissionRevision: h.admissionRevision, lingerRevision: h.lingerRevision, restartDelay: delay, nextStart: now.Add(delay)}
+	return &userInstance{id: fmt.Sprintf("%s-%d", h.hostID, h.instanceSequence), key: key, admissionRevision: h.admissionRevision, lingerRevision: h.lingerRevision, restartDelay: delay, nextStart: now.Add(delay)}
 }

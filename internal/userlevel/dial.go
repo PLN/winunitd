@@ -56,7 +56,7 @@ func States(ctx context.Context, sid string) ([]LevelState, error) {
 }
 
 func checkSID(sid string) error {
-	if !validSID(sid) {
+	if !ValidSID(sid) {
 		return fmt.Errorf("%w: SID %q", os.ErrInvalid, sid)
 	}
 	return nil

@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/userlevel"
 )
 
 // The state of every account and level follows from what the host knows. It is
@@ -113,7 +112,7 @@ func (h *UserHost) levelAccountsLocked() map[string]map[protocol.Level]protocol.
 	out := make(map[string]map[protocol.Level]protocol.LevelStatus)
 	add := func(sid string) {
 		// A grant for another spelling of a SID is for nobody.
-		if out[sid] == nil && canonicalSID(sid) {
+		if out[sid] == nil && userlevel.ValidSID(sid) {
 			out[sid] = h.accountLevelsLocked(sid)
 		}
 	}
@@ -155,20 +154,4 @@ func (h *UserHost) levelsViewLocked() []protocol.AccountLevels {
 		out = append(out, protocol.AccountLevels{SID: sid, Written: now, Levels: accounts[sid]})
 	}
 	return out
-}
-
-// canonicalSID reports whether sid is written as Windows writes it, which is how
-// it names files and pipes.
-func canonicalSID(sid string) bool {
-	parts := strings.Split(sid, "-") // S-1-, an authority and up to 15 numbers
-	if len(parts) < 4 || len(parts) > 18 || parts[0] != "S" || parts[1] != "1" {
-		return false
-	}
-	for _, part := range parts[2:] {
-		n, err := strconv.ParseUint(part, 10, 32)
-		if err != nil || strconv.FormatUint(n, 10) != part {
-			return false
-		}
-	}
-	return true
 }

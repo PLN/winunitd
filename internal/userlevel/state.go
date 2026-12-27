@@ -33,9 +33,9 @@ func Dir(baseDir string) string { return filepath.Join(baseDir, dirName) }
 
 var sidPattern = regexp.MustCompile(`^S-1-(0|[1-9][0-9]*)(-(0|[1-9][0-9]*))+$`)
 
-// validSID accepts a SID only as Windows writes it. Any other spelling of an
+// ValidSID accepts a SID only as Windows writes it. Any other spelling of an
 // account would name a file and a pipe that nobody has.
-func validSID(sid string) bool {
+func ValidSID(sid string) bool {
 	if !sidPattern.MatchString(sid) {
 		return false
 	}
@@ -126,7 +126,7 @@ func (s *Store) Clean() error {
 
 // WriteAccount replaces the file of the account sid. levels has every level.
 func (s *Store) WriteAccount(sid string, levels map[protocol.Level]protocol.LevelStatus) error {
-	if !validSID(sid) {
+	if !ValidSID(sid) {
 		return fmt.Errorf("levels of an account: invalid SID %q", sid)
 	}
 	if err := checkLevels(levels); err != nil {
@@ -138,7 +138,7 @@ func (s *Store) WriteAccount(sid string, levels map[protocol.Level]protocol.Leve
 // RemoveAccount removes the file of an account that has no grant and no
 // instance any more. Callers then see its levels as not allowed.
 func (s *Store) RemoveAccount(sid string) error {
-	if !validSID(sid) {
+	if !ValidSID(sid) {
 		return fmt.Errorf("levels of an account: invalid SID %q", sid)
 	}
 	s.mu.Lock()
