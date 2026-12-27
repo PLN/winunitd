@@ -76,11 +76,12 @@ func verifyUserServer(conn net.Conn, ownerSID string, openToken func(net.Conn, u
 // running manager with full rights; it is asked only where this caller cannot
 // know, and its error is returned as it is.
 func VerifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func() (bool, error)) error {
-	return verifyUserLevelServer(conn, sid, level, recorded, namedPipeServerPeer, accountIsAdministrator)
+	return verifyUserLevelServer(conn, sid, level, recorded, namedPipeServerPeer, pipeSecurity, accountIsAdministrator)
 }
 
 func verifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func() (bool, error),
-	serverPeer func(net.Conn, string) (Peer, error), isAdministrator func(string) (known, administrator bool, err error)) error {
+	serverPeer func(net.Conn, string) (Peer, error), security func(net.Conn) (*windows.SECURITY_DESCRIPTOR, error),
+	isAdministrator func(string) (known, administrator bool, err error)) error {
 	var full bool // the level has full rights
 	var err error
 	switch level {
@@ -103,6 +104,17 @@ func verifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func
 	}
 	server, err := serverPeer(conn, sid)
 	switch {
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED) && full:
+		// As in verifyUserServer the pipe itself has to prove it, and here the
+		// rights of its server too.
+		sd, pipeErr := security(conn)
+		if pipeErr == nil {
+			pipeErr = checkFullRightsPipe(sd, sid)
+		}
+		if pipeErr != nil {
+			return fmt.Errorf("refusing user pipe: the %s level of this account has full rights, and its server could not be checked: %w; its pipe does not show them: %w", level, err, pipeErr)
+		}
+		return nil
 	case err != nil && full:
 		return fmt.Errorf("refusing user pipe: the %s level of this account has full rights, and those of the server could not be checked: %w", level, err)
 	case err != nil:
@@ -118,12 +130,34 @@ func verifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func
 // namedPipeServerPeer is the identity of the process that serves conn, Owner
 // when it runs as sid.
 func namedPipeServerPeer(conn net.Conn, sid string) (Peer, error) {
-	tok, err := namedPipeServerToken(conn, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE)
+	tok, err := namedPipeServerToken(conn, windows.TOKEN_QUERY)
 	if err != nil {
 		return Peer{}, err
 	}
 	defer tok.Close()
-	return peerFromToken(tok, sid)
+	return serverPeerFromToken(tok, sid)
+}
+
+// serverPeerFromToken reads the identity from the token's own lists. Windows
+// gives other administrators no more than that right on a user's token, and
+// peerFromToken needs a copy of it.
+func serverPeerFromToken(tok windows.Token, sid string) (Peer, error) {
+	user, err := tok.GetTokenUser()
+	if err != nil {
+		return Peer{}, err
+	}
+	groups, err := tok.GetTokenGroups()
+	if err != nil {
+		return Peer{}, err
+	}
+	p := Peer{SID: user.User.Sid.String()}
+	p.Owner = sidEqual(p.SID, sid)
+	for _, group := range groups.AllGroups() {
+		if group.Sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			p.Administrator = group.Attributes&windows.SE_GROUP_ENABLED != 0 && group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0
+		}
+	}
+	return p, nil
 }
 
 // accountIsAdministrator reports from the token of this process whether the
@@ -153,14 +187,24 @@ func accountIsAdministrator(sid string) (known, administrator bool, err error) {
 
 // pipeOwner is the owner of the pipe that conn has open.
 func pipeOwner(conn net.Conn) (string, error) {
-	h, ok := connHandle(conn)
-	if !ok {
-		return "", fmt.Errorf("connection is not a named pipe")
-	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	sd, err := pipeSecurity(conn)
 	if err != nil {
 		return "", err
 	}
+	return descriptorOwner(sd)
+}
+
+// pipeSecurity is the owner and the mandatory label of the pipe that conn has
+// open.
+func pipeSecurity(conn net.Conn) (*windows.SECURITY_DESCRIPTOR, error) {
+	h, ok := connHandle(conn)
+	if !ok {
+		return nil, fmt.Errorf("connection is not a named pipe")
+	}
+	return windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
+}
+
+func descriptorOwner(sd *windows.SECURITY_DESCRIPTOR) (string, error) {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return "", err
@@ -170,6 +214,43 @@ func pipeOwner(conn net.Conn) (string, error) {
 	}
 	return owner.String(), nil
 }
+
+// checkFullRightsPipe accepts the pipe that only a process of sid with full
+// rights makes, see ProtectedUserPipeSDDL: naming someone else as owner takes
+// administrator rights, and a limited process of sid cannot set the high label.
+func checkFullRightsPipe(sd *windows.SECURITY_DESCRIPTOR, sid string) error {
+	owner, err := descriptorOwner(sd)
+	if err != nil {
+		return err
+	}
+	if !sidEqual(owner, sid) {
+		return fmt.Errorf("its owner is %s, not the user-manager identity %s (possible squat)", owner, sid)
+	}
+	labels, _, err := sd.SACL()
+	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+		return err
+	}
+	if err == nil && labels != nil {
+		for i := range uint32(labels.AceCount) {
+			// A label entry has the layout of an allowing one.
+			var ace *windows.ACCESS_ALLOWED_ACE
+			if err := windows.GetAce(labels, i, &ace); err != nil {
+				return err
+			}
+			label := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+			if ace.Header.AceType == mandatoryLabelACE && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&labelNoWriteUp != 0 &&
+				(label.IsWellKnown(windows.WinHighLabelSid) || label.IsWellKnown(windows.WinSystemLabelSid)) {
+				return nil
+			}
+		}
+	}
+	return errors.New("it lacks the high mandatory label (possible squat)")
+}
+
+const (
+	mandatoryLabelACE = 0x11 // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+	labelNoWriteUp    = 0x1  // SYSTEM_MANDATORY_LABEL_NO_WRITE_UP
+)
 
 func namedPipeServerToken(conn net.Conn, access uint32) (windows.Token, error) {
 	if conn == nil {

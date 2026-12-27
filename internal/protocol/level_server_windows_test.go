@@ -33,6 +33,11 @@ func TestVerifyUserLevelServer(t *testing.T) {
 	limited := Peer{SID: sid, Owner: true}
 	stranger := Peer{SID: "S-1-5-21-1-2-3-1001", Administrator: true}
 	unread := errors.New("the token is closed to this caller")
+	denied := fmt.Errorf("open server process 42: %w", windows.ERROR_ACCESS_DENIED)
+	protected, err := ProtectedUserPipeSDDL(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	unknown := errors.New("the service recorded nothing")
 	const own, ownAdministrator, other = "own", "own administrator", "other"
 
@@ -43,12 +48,18 @@ func TestVerifyUserLevelServer(t *testing.T) {
 		recorded any    // what the service recorded: a bool or an error
 		server   Peer
 		tokenErr error
+		pipe     string // the pipe's descriptor; empty for that of the real one
 		want     string // part of the refusal; empty accepts
 	}{
 		{name: "full rights", level: LevelSessionAdmin, caller: ownAdministrator, server: full},
 		{name: "a limited impostor", level: LevelSessionAdmin, caller: ownAdministrator, server: limited, want: "possible squat"},
 		{name: "another account", level: LevelSessionAdmin, caller: other, server: stranger, want: "possible squat"},
 		{name: "unreadable token", level: LevelSessionAdmin, caller: other, tokenErr: unread, want: unread.Error()},
+
+		{name: "a closed server with a protected pipe", level: LevelSessionAdmin, caller: other, tokenErr: denied, pipe: protected},
+		{name: "a closed server without the label", level: LevelSessionAdmin, caller: other, tokenErr: denied, want: "high mandatory label"},
+		{name: "a closed server with a medium label", level: LevelSessionAdmin, caller: other, tokenErr: denied, pipe: "O:" + sid + "S:(ML;;NW;;;ME)", want: "high mandatory label"},
+		{name: "a closed server with another owner", level: LevelSessionAdmin, caller: other, tokenErr: denied, pipe: "O:BAS:(ML;;NW;;;HI)", want: "possible squat"},
 
 		{name: "an administrator's own", level: LevelBackground, caller: ownAdministrator, server: full},
 		{name: "a limited impostor", level: LevelBackground, caller: ownAdministrator, server: limited, want: "possible squat"},
@@ -58,6 +69,7 @@ func TestVerifyUserLevelServer(t *testing.T) {
 		{name: "another administrator's", level: LevelBackground, caller: other, recorded: true, server: full},
 		{name: "a limited impostor of another administrator", level: LevelBackground, caller: other, recorded: true, server: limited, want: "possible squat"},
 		{name: "another administrator's with an unreadable token", level: LevelBackground, caller: other, recorded: true, tokenErr: unread, want: unread.Error()},
+		{name: "another administrator's closed server", level: LevelBackground, caller: other, recorded: true, tokenErr: denied, pipe: protected},
 		{name: "other rights than recorded", level: LevelBackground, caller: other, recorded: false, server: full, want: "possible squat"},
 		{name: "nothing recorded", level: LevelBackground, caller: other, recorded: unknown, server: full, want: unknown.Error()},
 	} {
@@ -74,6 +86,12 @@ func TestVerifyUserLevelServer(t *testing.T) {
 			}
 			err := verifyUserLevelServer(client, sid, tc.level, recorded,
 				func(net.Conn, string) (Peer, error) { return tc.server, tc.tokenErr },
+				func(conn net.Conn) (*windows.SECURITY_DESCRIPTOR, error) {
+					if tc.pipe != "" {
+						return windows.SecurityDescriptorFromString(tc.pipe)
+					}
+					return pipeSecurity(conn)
+				},
 				func(string) (bool, bool, error) { return tc.caller != other, tc.caller == ownAdministrator, nil })
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("got %v, want %q", err, tc.want)
