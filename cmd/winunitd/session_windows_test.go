@@ -87,6 +87,19 @@ func TestWindowsGraphicalSessionTargetAfterSimulatedLogon(t *testing.T) {
 	defer conn.Close()
 	cl := protocol.NewClient(conn)
 
+	// The probe by which the service calls this level running.
+	own, err := cl.Status(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe := levelTestPipe(pipeName, protocol.LevelSession)
+	if err := levelAnswers(ctx, pipe, protocol.LevelSession, own.Machine.InstanceID); own.Machine.InstanceID == "" || err != nil {
+		t.Fatalf("instance %q does not answer: %v", own.Machine.InstanceID, err)
+	}
+	if levelAnswers(ctx, pipe, protocol.LevelSession, "another") == nil {
+		t.Fatal("this manager answered for another instance")
+	}
+
 	list, err := cl.ListUnits(ctx)
 	if err != nil {
 		t.Fatal(err)

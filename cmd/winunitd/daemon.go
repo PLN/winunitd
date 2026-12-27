@@ -98,7 +98,9 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		FullRights:     runtime.FullRights,
 		PrepareStore:   stores.Prepare,
 		OpenLevelFiles: func() (manager.LevelFiles, error) { return userlevel.NewStore(baseDir) },
-		Answers:        levelAnswers,
+		Answers: func(ctx context.Context, sid string, level protocol.Level, instance string) error {
+			return levelAnswers(ctx, protocol.UserLevelPipeName(sid, level), level, instance)
+		},
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
@@ -266,9 +268,9 @@ func runningBuild() servicing.Build {
 }
 
 // levelAnswers returns nil when the user manager that was launched as instance
-// answers on the pipe of its level.
-func levelAnswers(ctx context.Context, sid string, level protocol.Level, instance string) error {
-	conn, err := protocol.DialPipe(ctx, protocol.UserLevelPipeName(sid, level))
+// answers on pipe, the pipe of its level.
+func levelAnswers(ctx context.Context, pipe string, level protocol.Level, instance string) error {
+	conn, err := protocol.DialPipe(ctx, pipe)
 	if err != nil {
 		return err
 	}

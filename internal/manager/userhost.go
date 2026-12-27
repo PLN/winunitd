@@ -272,6 +272,9 @@ func (h *UserHost) Reconcile() {
 }
 
 func (h *UserHost) scheduleReconcile() {
+	h.mu.Lock()
+	h.levelsChangedLocked() // repeats writes that failed
+	h.mu.Unlock()
 	work, err := h.acceptUserWorkClass(userWorkReconcile)
 	if err != nil {
 		return
@@ -279,9 +282,6 @@ func (h *UserHost) scheduleReconcile() {
 	go func() {
 		h.reconcileAccepted(work)
 		h.StartLingering()
-		h.mu.Lock()
-		h.levelsChangedLocked()
-		h.mu.Unlock()
 	}()
 }
 

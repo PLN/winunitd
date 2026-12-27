@@ -31,6 +31,13 @@ func TestStartInFlightEndsOnlyWhenNoLongerWanted(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		{name: "policy that denies and allows again", during: func(t *testing.T, h *UserHost) {
+			for _, rule := range []string{"disabled", "enabled"} {
+				if _, err := h.acceptAdmissionPolicy(explicit(map[string]string{testSIDA: rule})); err != nil {
+					t.Error(err)
+				}
+			}
+		}},
 		{name: "policy that now asks for unit files", during: func(t *testing.T, h *UserHost) { mustAdmit(t, h, UserAdmission{Mode: "unit-files"}) }},
 		{name: "grant of a signed-in user removed", kept: true, during: func(t *testing.T, h *UserHost) {
 			mustLinger(t, h, testSIDA, true)

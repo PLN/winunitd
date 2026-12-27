@@ -220,15 +220,19 @@ func TestUserCapacityCountsAccounts(t *testing.T) {
 		users[account(i)] = "enabled"
 	}
 	mustAdmit(t, h, UserAdmission{Users: users})
-	allowSessionAdmin(h, account(0), account(maxTrackedUserAccounts))
 	for i := range maxTrackedUserAccounts + 1 {
 		h.Logon(uint32(i))
 	}
+	allowSessionAdmin(h, account(0), account(maxTrackedUserAccounts))
+	h.startSessionAdmins()
 	if got := runningLevels(h, account(0)); len(got) != 2 {
 		t.Errorf("a tracked account runs %v", got)
 	}
 	if h.Alive(account(maxTrackedUserAccounts)) || h.ManagerCount() != maxTrackedUserAccounts+1 {
 		t.Errorf("%d managers of more accounts than allowed", h.ManagerCount())
+	}
+	if got := levelState(h, account(maxTrackedUserAccounts), protocol.LevelSession); got.State != protocol.LevelStateWaiting || got.Code != protocol.LevelCodeCapacity {
+		t.Errorf("the account without room: %+v", got)
 	}
 }
 
