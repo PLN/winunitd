@@ -169,7 +169,7 @@ fields:
 | `formatVersions` | Accepted `[Unit] FormatVersion=` values |
 | `features` | Contract names that this endpoint enforces |
 | `jobLimits` | Directives applied to the Job Object of a managed process service. `IoPriority` is a process setting on the main process and is not listed |
-| `userManagerModes` | User-manager token modes that the system endpoint launches, as reported by status `mode`; empty on user endpoints |
+| `userManagerModes` | User-manager token modes that the system endpoint launches: `interactive` for the level `session`, `interactive-admin` for `session-admin`, and `headless-s4u` or, on a borrowed sign-in, `headless-session` for `background`. Status shows them as `mode` in `userInstances`, which has no `session-admin` managers. Empty on user endpoints |
 | `experimentalUserManagerModes` | Implemented user-manager modes outside supported release claims, currently `headless-store-uri` (the optional credential-store fallback); empty on user endpoints |
 | `directives` | Recognized directive names per section |
 
@@ -181,11 +181,12 @@ fields:
 | `linger-s4u` | System endpoint only: lingering users get a headless user manager through an S4U logon |
 | `unit-user-s4u` | System endpoint only: `User=` in a system unit runs its processes as that account through an S4U logon ([accounts](UNIT-REFERENCE.md#accounts)) |
 | `unit-user-session` | System endpoint only: `UserLogon=session-or-s4u` starts a `User=` unit with a copy of its account's signed-in session token when there is one, S4U otherwise, and ends the invocation when that session signs out ([session logon](UNIT-REFERENCE.md#session-logon)) |
-| `user-levels` | The service and its user managers know the [levels](USER-LEVELS.md) `background`, `session` and `session-admin` |
+| `user-levels` | The service and the user managers it starts know the [levels](USER-LEVELS.md) `background`, `session` and `session-admin` |
 
 A name is listed only when the answering endpoint enforces that contract. On
 Windows the system endpoint lists all seven and user endpoints omit
-`linger-s4u`, `unit-user-s4u` and `unit-user-session`. Builds for other systems are test stand-ins with stub launchers
+`linger-s4u`, `unit-user-s4u` and `unit-user-session`. A user manager started by hand
+without `--level` omits `user-levels` too. Builds for other systems are test stand-ins with stub launchers
 and list only `restart-backoff`, with empty `jobLimits` and mode lists. A name
 is never reused for different behavior; a new contract gets a new name. The
 result describes the build, not qualification: the limits recorded in

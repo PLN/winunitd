@@ -76,13 +76,14 @@ reason and the next try:
 ```text
 LEVEL          STATE          DETAIL
 background     running        pid 5092; s4u logon; full rights; instance 5f0c...
-session        not-signed-in  no-session: the user is not signed in
-session-admin  not-allowed    no-grant: nothing grants this level
+session        not-signed-in  no-session: the account is not signed in
+session-admin  not-allowed    no-grant: this account may not have this level
 ```
 
 The states are `running`, `starting`, `stopping`, `waiting`, `not-signed-in`,
 `not-allowed` and `unavailable`. The last means that this account cannot have the level
-on this machine.
+on this machine; winunitd looks again at the next sign-in and when `user-levels.json`
+changes.
 
 Who may control a manager depends on its rights:
 
@@ -175,20 +176,22 @@ An invalid SID or level matches `os.ErrInvalid`.
 
 `Code` is stable and is one of `no-grant`, `no-session`, `no-unit-files`,
 `no-full-rights`, `logon-failed`, `launch-failed`, `store-refused`, `capacity`,
-`crashed`, `cleanup-pending` and `service-starting`. `Reason` is for people and can
-change.
+`crashed`, `cleanup-pending` and `service-starting`. The last also covers a service that
+is stopping. `Reason` is for people and can change.
 
 A program that starts a job and follows it later should keep:
 
 1. The level it asked for, and name it in every later call.
-2. The `instanceId` from the manager's status. The job has ended when its unit says so,
-   or when the level shows another instance or none. An unanswered pipe, a refusal or
-   `ErrAvailabilityUnknown` does not mean that.
+2. The `instanceId` from the manager's status. Only compare it with another one; its
+   form can change. The job has ended when its unit says so, or when the level shows
+   another instance or none. An unanswered pipe, a refusal or `ErrAvailabilityUnknown`
+   does not mean that.
 3. The unit directory from the status, read again when the instance changes.
 
-A manager lists the feature `user-levels` in its
-[capabilities](RUNTIME-REFERENCE.md#build-identity-and-capabilities). Its status adds
-`level`, `instanceId`, `managerLogon`, `managerLogonSession` and `fullRights`.
+The service and each user manager it starts list the feature `user-levels` in their
+[capabilities](RUNTIME-REFERENCE.md#build-identity-and-capabilities). The status of such
+a user manager adds `level`, `instanceId`, `managerLogon`, `managerLogonSession` and
+`fullRights`.
 
 ### State files
 
@@ -198,12 +201,21 @@ the client read it there:
 - `<SID>.json`: the state of the three levels of one account. The account and
   administrators can read it.
 - `service.json`: the version, process ID and start time of the service that wrote the
-  files. Every signed-in user can read it.
+  files, and `sessionAdmission`, the [mode](USER-ADMISSION.md) `explicit` or `unit-files`.
+  Every account on the machine can read it, signed in or not.
 
 The files count only while the service with that process ID runs. The client asks Windows
 for that, and the installer therefore lets every account on the machine query the
 status of the winunitd service. Use the client or `winctl levels` rather than reading the
 files yourself, and do not change them.
+
+After it starts, the service needs about ten seconds to look at every session. Until then
+the levels it does not know yet are `waiting` with the code `service-starting`. In the
+mode `unit-files` it writes `service.json` only after that, so callers get
+`ErrAvailabilityUnknown` first.
+
+The service starts a user manager only when it can write the state file of that account.
+If it cannot, `winctl status` shows the reason.
 
 System status has the same content in `userLevels`. `userInstances` and `userRecovery`
 still have at most one entry per account, for the manager that the pipe name without a
@@ -227,7 +239,9 @@ level reaches.
 - `background` waits, with the reason in `winctl levels`, when the units cannot be copied.
 
 `C:\ProgramData\winunitd\levels-upgrade.json` names the users who lingered at that moment
-and when their units were copied. Leave it in place.
+and when their units were copied. Leave it as it is. While the service cannot make or read
+it, `background` managers do not start, and `enable-linger` and `disable-linger` are
+refused with the reason. A damaged list also keeps `session` managers from starting.
 
 **Check the copied units of administrators once.** Until 0.6.5 every program of the user
 could change the unit files in the profile, and the copy takes them as they are. Read

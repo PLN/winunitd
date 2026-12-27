@@ -74,10 +74,9 @@ Four native admission workers are shared by logon and linger requests. Session
 reconciliation, policy refresh and linger scanning each have one reserved owned
 slot. The reconciliation and linger slots are held only while they look; the starts
 that follow use the four workers, one beside the other, and a start that hangs
-holds up neither the other users nor the next pass. The session listener queues
-cleanup using four wait workers with one entry
-per retained SID. A timed-out native stop remains owned per process, so the
-cap of 128 users also bounds retained user-process stop attempts. These fixed
+holds up neither the other users nor the next pass. Cleanup has four workers of its
+own and one queue entry per manager. A stop that takes too long stays owned, once per
+manager: at most 384, three levels for each of 128 users. These fixed
 limits are implementation bounds; configurable quotas remain future work.
 
 ## User-manager recovery
@@ -176,7 +175,7 @@ Application-channel unit does not grant access to that channel. The
 records explicit headless-account access. Its fixtures also publish probe events
 and therefore need a separate write grant; ordinary subscriptions need read access.
 
-Admission snapshots are copied and revisioned. Delayed file probes and token lookups recheck their session request and policy revision. A start that was accepted goes on as long as its level is still allowed, and for a level in the session as long as its user is signed in: a repeated event, the periodic pass or a policy change for somebody else does not end it. The end of the last session, a removed or changed grant it logs on with, or a denying policy does, also when the same session or grant comes back meanwhile. Each level has its own grant: revoking one neither stops nor keeps the manager of another.
+Admission snapshots are copied and revisioned. Delayed file probes and token lookups recheck their session request and policy revision. A start that was accepted goes on as long as its level is still allowed and the sign-in it uses, if any, lasts: a repeated event, the periodic pass or a policy change for somebody else does not end it. The end of that sign-in does, also when the user has another session; the next check then starts the manager there. So does a removed or changed grant, or a denying policy, also when the same grant comes back meanwhile. Each level has its own grant: revoking one neither stops nor keeps the manager of another.
 
 Session reconciliation applies successful enumerations as authoritative snapshots:
 missing sessions invalidate pending token requests and release interactive ownership.
@@ -185,8 +184,9 @@ when another session for the same SID replaces the old one. Failed enumeration
 preserves current ownership. Snapshots overlapping newer logon/logoff, policy,
 shutdown or reconciliation decisions are discarded; later passes retry.
 Exited interactive managers obtain fresh tokens before recovery, and failed idle
-cleanup remains tracked for retry. Linger grants and `background` managers are not
-affected.
+cleanup remains tracked for retry. Linger grants are not affected, nor are `background`
+managers, except one that [borrowed the sign-in](USER-LEVELS.md#what-differs-between-the-levels)
+of a session that ended.
 Recovery uses the bounded workers and backoff described above. Selected native
 crash/logoff observations are recorded in the R4 ledger; the complete concurrent
 user/session transition matrix remains open.
