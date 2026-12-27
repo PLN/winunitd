@@ -127,4 +127,20 @@ No unit file has to change.
 
 ## Qualification
 
-**TODO before publication: replace this line with the results of the lab round.**
+On Windows 11 lab machines, with builds of this version made before the release:
+
+- **Upgrade.** Lingering administrators and standard users, a signed-in user and a user
+  who is both came through the upgrade from 0.6.5 with their units and timers, and through
+  a restart of Windows. No boot timer ran twice, and no file in a profile was changed.
+- **Security.** On 0.6.5 a program without administrator rights started a unit with full
+  rights. On 0.7.0 the same program is refused at the pipes and at the unit directory.
+- **Levels.** All three levels of one account ran side by side. Lock, disconnect and
+  reconnect touched none of them; a sign-out ended `session` and `session-admin` only. A
+  `session-admin` unit opened a window on the desktop.
+- **Domain account.** Without a domain controller `background` started within two seconds
+  of a cached sign-in, stopped with its `ExecStop=` at the sign-out, and went back to its own
+  logon once the controller answered and the user had signed out.
+- **Installer.** Repair, repeat install, an upgrade that failed at its very end, and the
+  way back to 0.6.5 and up again all kept the units.
+
+Not tested: two sessions of one account at the same time on Windows Server.
