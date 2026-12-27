@@ -56,6 +56,12 @@
 								FailureActionsWhen="failedToStopOrReturnedError" PreShutdownDelay="180000" />
 							<util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
 								ThirdFailureActionType="restart" RestartServiceDelayInSeconds="1" ResetPeriodInDays="49710" />
+							<!-- Windows' default list for a service, plus query status for
+							     Authenticated Users: a process outside a session, such as
+							     a standard user's background manager, asks whether the
+							     service runs before it trusts the state files in levels.
+							     InstallServices applies it on install, upgrade and repair. -->
+							<PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;LC;;;AU)" />
 						</ServiceInstall>
 						<!-- Wait here is the stock ServiceControl backstop. The embedded
 						     helper already stopped the service for 180 seconds. -->

@@ -256,7 +256,22 @@ function Get-ServiceIdentityNote {
 	if ($path -notlike ('*' + (Get-ProductExe) + '*')) { return 'service identity mismatch' }
 	if ($path -notlike '*--base-dir*') { return 'service identity mismatch' }
 	if ($path -notlike ('*' + (Get-DataRoot) + '*')) { return 'service identity mismatch' }
+	if (-not (Test-ServiceAccess ((& "$env:SystemRoot\System32\sc.exe" sdshow winunitd) -join ''))) { return 'service access list mismatch' }
 	return ''
+}
+
+# Windows' default list for a service, plus query status for Authenticated Users.
+function Test-ServiceAccess([string]$Sddl) {
+	$want = @(
+		'(A;;CCLCSWRPWPDTLOCRRC;;;SY)',
+		'(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)',
+		'(A;;CCLCSWLOCRRC;;;IU)',
+		'(A;;CCLCSWLOCRRC;;;SU)',
+		'(A;;LC;;;AU)'
+	)
+	$dacl = ($Sddl.Trim() -split 'S:', 2)[0]
+	$have = @([regex]::Matches($dacl, '\([^)]*\)') | ForEach-Object { $_.Value })
+	return -not (Compare-Object $want $have)
 }
 
 function Get-PayloadHashes {
