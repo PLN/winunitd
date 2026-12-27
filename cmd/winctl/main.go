@@ -71,7 +71,8 @@ Commands other than migrate and verify-on-a-file-path talk to winunitd over
 administrators and LocalSystem. --user is accepted before or after the verb.
 --level with it talks to \\.\pipe\winunitd\user\<SID>\<level>\control and to no
 other manager; without it, a lingering user's background manager answers, and
-the session manager of any other user.
+the session manager of any other user. A session manager that already answers
+there when linger is enabled goes on doing so until it ends.
 enable-linger / disable-linger always use the system pipe. Maintenance uses the separate
 \\.\pipe\winunitd\maintenance endpoint so ordinary connections cannot consume
 its capacity; the broker and client must both support this endpoint.

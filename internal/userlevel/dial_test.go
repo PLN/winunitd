@@ -149,6 +149,12 @@ func TestOutcomes(t *testing.T) {
 			l.service = fakeService{err: fs.ErrPermission}
 			l.dialUser = func(context.Context, string) (net.Conn, error) { return older(t), nil }
 		}},
+		{name: "older manager beside a service with levels", want: "unknown", statesFail: true, set: func(t *testing.T, l *locator) {
+			l.dialSystem = func(context.Context) (net.Conn, error) {
+				return serve(t, capabilitiesOf("", protocol.FeatureUserLevels), protocol.AllowAdmin), nil
+			}
+			l.dialUser = func(context.Context, string) (net.Conn, error) { return older(t), nil }
+		}},
 
 		{name: "nothing there", want: "unknown", statesFail: true},
 		{name: "service still starting", account: notAllowed, want: "unknown", statesFail: true, set: func(t *testing.T, l *locator) {
@@ -246,6 +252,22 @@ func TestCallerMayNotReadTheState(t *testing.T) {
 	checkOutcome(t, err, "caller")
 	_, err = l.states(t.Context(), testSID)
 	checkOutcome(t, err, "caller")
+}
+
+// A caller that gave up learns that, not what the files say.
+func TestCanceledCallHasNoOtherOutcome(t *testing.T) {
+	l, dir := testLocator(t)
+	putFile(t, dir, serviceFileName, explicitService)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := l.dial(ctx, testSID, protocol.LevelSession)
+	checkOutcome(t, err, "unknown")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("dial: %v", err)
+	}
+	if _, err := l.states(ctx, testSID); !errors.Is(err, context.Canceled) {
+		t.Errorf("states: %v", err)
+	}
 }
 
 func TestLevelErrorHasTheState(t *testing.T) {
@@ -347,7 +369,8 @@ func TestInvalidArgumentsAreNotDialed(t *testing.T) {
 	for _, tc := range []struct {
 		sid   string
 		level protocol.Level
-	}{{"alice", protocol.LevelSession}, {testSID + ` `, protocol.LevelSession}, {testSID + `\..`, protocol.LevelSession}, {testSID, ""}, {testSID, "Session"}} {
+	}{{"alice", protocol.LevelSession}, {testSID + ` `, protocol.LevelSession}, {testSID + `\..`, protocol.LevelSession},
+		{"S-1-5-21-1-2-3-01001", protocol.LevelSession}, {"S-1-5-21-1-2-3-4294967296", protocol.LevelSession}, {testSID, ""}, {testSID, "Session"}} {
 		if _, err := l.dial(t.Context(), tc.sid, tc.level); !errors.Is(err, os.ErrInvalid) {
 			t.Errorf("%q %q: %v", tc.sid, tc.level, err)
 		}

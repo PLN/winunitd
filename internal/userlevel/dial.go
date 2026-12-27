@@ -56,7 +56,7 @@ func States(ctx context.Context, sid string) ([]LevelState, error) {
 }
 
 func checkSID(sid string) error {
-	if !sidPattern.MatchString(sid) {
+	if !validSID(sid) {
 		return fmt.Errorf("%w: SID %q", os.ErrInvalid, sid)
 	}
 	return nil
@@ -187,6 +187,9 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 	}
 	service, serviceErr := readService(dir)
 	account, accountErr := readAccount(dir, sid)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, err)
+	}
 	if errors.Is(accountErr, fs.ErrPermission) {
 		return nil, fmt.Errorf("%w: %w", ErrCallerNotAllowed, accountErr)
 	}
@@ -237,6 +240,8 @@ func (l *locator) withoutRecord(ctx context.Context, sid string, missing error) 
 		if older {
 			return ErrLevelsUnsupported
 		}
+		// Final, also where the other one would say something else: what serves
+		// the account's pipe must not talk a caller out of the service's levels.
 		return fmt.Errorf("%w: winunitd knows levels but has no record of them that counts: %w", ErrAvailabilityUnknown, missing)
 	}
 	return reasons

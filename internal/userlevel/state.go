@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,25 @@ const (
 // Dir is the directory of the state files in the data root baseDir.
 func Dir(baseDir string) string { return filepath.Join(baseDir, dirName) }
 
-var sidPattern = regexp.MustCompile(`^S-1-[0-9]+(-[0-9]+)+$`)
+var sidPattern = regexp.MustCompile(`^S-1-(0|[1-9][0-9]*)(-(0|[1-9][0-9]*))+$`)
+
+// validSID accepts a SID only as Windows writes it. Any other spelling of an
+// account would name a file and a pipe that nobody has.
+func validSID(sid string) bool {
+	if !sidPattern.MatchString(sid) {
+		return false
+	}
+	parts := strings.Split(sid, "-")[2:]
+	if _, err := strconv.ParseUint(parts[0], 10, 32); err != nil {
+		return false // Windows writes a larger authority in hexadecimal
+	}
+	for _, part := range parts[1:] {
+		if _, err := strconv.ParseUint(part, 10, 32); err != nil {
+			return false
+		}
+	}
+	return len(parts) <= 16 // the authority and 15 subauthorities
+}
 
 var states = []string{
 	protocol.LevelStateRunning, protocol.LevelStateStarting, protocol.LevelStateStopping, protocol.LevelStateWaiting,
@@ -107,7 +126,7 @@ func (s *Store) Clean() error {
 
 // WriteAccount replaces the file of the account sid. levels has every level.
 func (s *Store) WriteAccount(sid string, levels map[protocol.Level]protocol.LevelStatus) error {
-	if !sidPattern.MatchString(sid) {
+	if !validSID(sid) {
 		return fmt.Errorf("levels of an account: invalid SID %q", sid)
 	}
 	if err := checkLevels(levels); err != nil {
@@ -119,7 +138,7 @@ func (s *Store) WriteAccount(sid string, levels map[protocol.Level]protocol.Leve
 // RemoveAccount removes the file of an account that has no grant and no
 // instance any more. Callers then see its levels as not allowed.
 func (s *Store) RemoveAccount(sid string) error {
-	if !sidPattern.MatchString(sid) {
+	if !validSID(sid) {
 		return fmt.Errorf("levels of an account: invalid SID %q", sid)
 	}
 	s.mu.Lock()

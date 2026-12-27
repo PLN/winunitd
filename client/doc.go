@@ -34,7 +34,9 @@
 //	}
 //
 // UserLevels lists the state of all three. DialUser reaches the background
-// manager of a lingering user and the session manager of any other.
+// manager of a lingering user and the session manager of any other. A running
+// manager keeps that place: when linger is enabled for a signed-in user, DialUser
+// reaches the session manager until it ends.
 //
 // A Client is safe for concurrent use; its requests take turns on the one
 // connection, and a request waiting for its turn honours its context. A
