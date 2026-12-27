@@ -45,17 +45,27 @@ machine boot, OnStartupSec since this process). Calendar timers recompute
 on SCM SERVICE_CONTROL_TIMECHANGE and POWEREVENT (PBT_APMRESUMEAUTOMATIC).
 Console mode has no message window; a 30s poll is the fallback.
 
-On first interactive logon the system manager launches
-winunitd --user-manager <SID> (same binary, not an SCM service) using
-WTSQueryUserToken. Lingering users are started at boot with no session
-via S4U (optional named CredMan/LSA URI on the linger record if S4U
-cannot get network creds; never a password in a unit file, env, or
-path). If a token cannot be obtained, that user manager is not started
-(fail closed). User units load from %LOCALAPPDATA%\winunitd\units\ and
-are controlled on \\.\pipe\winunitd\user\<SID>\control. Last logoff
-kills the user manager unless lingering is enabled
-(C:\ProgramData\winunitd\linger\<SID>). System list-units does not show
-user units. RequiresInteractiveSession=yes skips a unit when no suitable
+The system manager launches winunitd --user-manager <SID> (same binary, not
+an SCM service) for each level that an account may have, each with its own
+units. session runs from the first sign-in to the last sign-out, on the
+token of that session, when user-admission.json admits the account.
+session-admin does the same with Administrators enabled, when
+user-levels.json allows it. background runs from boot without a session for
+an account that lingers (C:\ProgramData\winunitd\linger\<SID>), via S4U
+(optional named CredMan/LSA URI on the linger record if S4U cannot get
+network creds; never a password in a unit file, env, or path); when that
+logon fails it can use the account's sign-in until the sign-out. If a token
+cannot be obtained, that manager is not started (fail closed).
+
+session loads its units from %LOCALAPPDATA%\winunitd\units\, or from
+%LOCALAPPDATA%\winunitd-session\units\ for an account that lingered at the
+upgrade to 0.7.0; the other levels from
+C:\ProgramData\winunitd\users\<SID>\<LEVEL>\units\. Each level is
+controlled on \\.\pipe\winunitd\user\<SID>\<LEVEL>\control.
+\\.\pipe\winunitd\user\<SID>\control reaches background, or session when
+the account may not have background. A sign-out stops the managers of that
+session in order; background stays. System list-units does not show user
+units. RequiresInteractiveSession=yes skips a unit when no suitable
 interactive session exists. The user manager watches WTS for its SID and
 starts builtin graphical-session.target while that SID has a suitable
 interactive session; the target is Inactive when none (linger-without-session
