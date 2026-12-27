@@ -190,18 +190,15 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 	if errors.Is(accountErr, fs.ErrPermission) {
 		return nil, fmt.Errorf("%w: %w", ErrCallerNotAllowed, accountErr)
 	}
-	if errors.Is(serviceErr, fs.ErrNotExist) {
-		return nil, l.withoutRecord(ctx, sid, serviceErr)
-	}
 	if serviceErr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, serviceErr)
+		return nil, l.withoutRecord(ctx, sid, serviceErr)
 	}
 	running, err := l.service.Running(service.PID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, err)
+		return nil, l.withoutRecord(ctx, sid, err)
 	}
 	if !running {
-		return nil, fmt.Errorf("%w: the winunitd service does not run as process %d, which wrote the state files", ErrAvailabilityUnknown, service.PID)
+		return nil, l.withoutRecord(ctx, sid, fmt.Errorf("the winunitd service does not run as process %d, which wrote the state files", service.PID))
 	}
 	if accountErr != nil && !errors.Is(accountErr, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, accountErr)
@@ -222,8 +219,9 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 	return states, nil
 }
 
-// withoutRecord tells a service that is older than levels from one that is not
-// there. The system endpoint admits administrators only; the account's own
+// withoutRecord is for a service with no record that counts, for the reason
+// missing: none, or one that a newer version left behind. It tells a service
+// that is older than levels from one that is not there. The system endpoint admits administrators only; the account's own
 // manager answers the account too.
 func (l *locator) withoutRecord(ctx context.Context, sid string, missing error) error {
 	reasons := fmt.Errorf("%w: %w", ErrAvailabilityUnknown, missing)
@@ -239,7 +237,7 @@ func (l *locator) withoutRecord(ctx context.Context, sid string, missing error) 
 		if older {
 			return ErrLevelsUnsupported
 		}
-		return fmt.Errorf("%w: winunitd has not finished starting: %w", ErrAvailabilityUnknown, missing)
+		return fmt.Errorf("%w: winunitd knows levels but has no record of them that counts: %w", ErrAvailabilityUnknown, missing)
 	}
 	return reasons
 }

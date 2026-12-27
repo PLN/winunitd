@@ -141,6 +141,14 @@ func TestOutcomes(t *testing.T) {
 			l.dialSystem = func(context.Context) (net.Conn, error) { return nil, denied(protocol.DefaultPipeName) }
 			l.dialUser = func(context.Context, string) (net.Conn, error) { return older(t), nil }
 		}},
+		{name: "older service after a newer one", service: explicitService, account: notAllowed, want: "unsupported", statesFail: true, set: func(t *testing.T, l *locator) {
+			l.service = fakeService{pid: 43}
+			l.dialSystem = func(context.Context) (net.Conn, error) { return older(t), nil }
+		}},
+		{name: "older service, caller cannot ask Windows", service: explicitService, want: "unsupported", statesFail: true, set: func(t *testing.T, l *locator) {
+			l.service = fakeService{err: fs.ErrPermission}
+			l.dialUser = func(context.Context, string) (net.Conn, error) { return older(t), nil }
+		}},
 
 		{name: "nothing there", want: "unknown", statesFail: true},
 		{name: "service still starting", account: notAllowed, want: "unknown", statesFail: true, set: func(t *testing.T, l *locator) {
