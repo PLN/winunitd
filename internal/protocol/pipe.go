@@ -19,7 +19,8 @@ const MaintenancePipeName = `\\.\pipe\winunitd\maintenance`
 //
 // DialDefault requires the server process to be LocalSystem or
 // Administrators. DialUser requires the server token user SID to be that
-// user-manager identity. DialPipe does not check (notify and tests).
+// user-manager identity. DialPipe does not check (notify and tests); a caller
+// that dials the pipe of a level with it checks with VerifyUserLevelServer.
 //
 // DialPipe / DialDefault / DialUser open the pipe at PipeDialImpLevel
 // (SECURITY_IDENTIFICATION), not SECURITY_ANONYMOUS, so the server can

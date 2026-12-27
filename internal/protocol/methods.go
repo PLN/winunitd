@@ -108,6 +108,9 @@ type CapabilitiesResult struct {
 	Platform string `json:"platform"`
 	// Scope is "system" or "user": the endpoint that answered.
 	Scope string `json:"scope"`
+	// Level is the level a user manager serves. It is empty on the system
+	// endpoint and for a user manager that was not started for a level.
+	Level Level `json:"level,omitempty"`
 	// Protocol lists the methods this endpoint implements, independent of the
 	// caller's permission to invoke them.
 	Protocol ProtocolCapabilities `json:"protocol"`
@@ -299,14 +302,30 @@ type MachineStatus struct {
 	LingerError    string               `json:"lingerError,omitempty"`
 	UserNativeWork int                  `json:"userNativeWork,omitempty"`
 	UserRecovery   []UserRecoveryStatus `json:"userRecovery,omitempty"`
-	UserInstances  []UserManagerStatus  `json:"userInstances,omitempty"`
+	// UserInstances and UserRecovery have at most one entry per account: the
+	// manager that the pipe name without a level reaches or would reach.
+	// UserLevels has every level of an account.
+	UserInstances []UserManagerStatus `json:"userInstances,omitempty"`
+	UserLevels    []AccountLevels     `json:"userLevels,omitempty"`
 	// UserAdmissionError is why user-admission.json could not be loaded; the
 	// policy before it, or none, is in use. UserSessionFailures are the signed-in
 	// sessions whose user manager could not be started.
-	UserAdmissionError         string               `json:"userAdmissionError,omitempty"`
+	UserAdmissionError string `json:"userAdmissionError,omitempty"`
+	// UserLevelsError is the same for user-levels.json.
+	UserLevelsError            string               `json:"userLevelsError,omitempty"`
 	UserSessionFailures        []UserSessionFailure `json:"userSessionFailures,omitempty"`
 	OmittedUserSessionFailures int                  `json:"omittedUserSessionFailures,omitempty"`
 	Maintenance                *MaintenanceResult   `json:"maintenance,omitempty"`
+	// Level and the fields after it are set by a user manager that the service
+	// started for one level of an account. InstanceID identifies this start of
+	// the manager. ManagerLogon is the logon it runs on, "s4u" or "session", and
+	// ManagerLogonSession the session of that logon. FullRights says whether
+	// Administrators is enabled in its token.
+	Level               Level   `json:"level,omitempty"`
+	InstanceID          string  `json:"instanceId,omitempty"`
+	ManagerLogon        string  `json:"managerLogon,omitempty"`
+	ManagerLogonSession *uint32 `json:"managerLogonSession,omitempty"`
+	FullRights          *bool   `json:"fullRights,omitempty"`
 	// AdmissionHold is why this manager accepts no starts and launches no
 	// user managers, for example a build below the compatibility floor.
 	// Empty means admission is not held for that reason. It clears only when
@@ -434,6 +453,10 @@ type UnitStatus struct {
 	UserLogon    string `json:"userLogon,omitempty"`
 	UserSession  uint32 `json:"userSession,omitempty"`
 	InvocationID string `json:"invocationId,omitempty"`
+	// Level and InstanceID are those of the manager, as in MachineStatus.
+	// Status reports them; list-units does not.
+	Level      Level  `json:"level,omitempty"`
+	InstanceID string `json:"instanceId,omitempty"`
 	// StartedAt is when the main process of the current or last invocation was
 	// created; without a process, when the start succeeded. Restarts counts the
 	// automatic restarts since the last start that was not automatic.

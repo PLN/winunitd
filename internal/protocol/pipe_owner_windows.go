@@ -69,6 +69,88 @@ func verifyUserServer(conn net.Conn, ownerSID string, openToken func(net.Conn, u
 	return nil
 }
 
+// VerifyUserLevelServer refuses a connection to the pipe of one level of an
+// account whose server is not that account's process, or does not have the
+// rights of that level: a limited process that took the name must not pass for
+// a manager with full rights. recorded says whether the service recorded the
+// running manager with full rights; it is asked only where this caller cannot
+// know, and its error is returned as it is.
+func VerifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func() (bool, error)) error {
+	return verifyUserLevelServer(conn, sid, level, recorded, namedPipeServerPeer, accountIsAdministrator)
+}
+
+func verifyUserLevelServer(conn net.Conn, sid string, level Level, recorded func() (bool, error),
+	serverPeer func(net.Conn, string) (Peer, error), isAdministrator func(string) (known, administrator bool, err error)) error {
+	var full bool // the level has full rights
+	var err error
+	switch level {
+	case LevelSession:
+		// A session manager has the rights of its session, whatever they are.
+		return verifyUserServerOwner(conn, sid)
+	case LevelSessionAdmin:
+		full = true
+	default:
+		var known bool
+		known, full, err = isAdministrator(sid)
+		if err != nil {
+			return fmt.Errorf("caller identity: %w", err)
+		}
+		if !known {
+			if full, err = recorded(); err != nil {
+				return err
+			}
+		}
+	}
+	server, err := serverPeer(conn, sid)
+	switch {
+	case err != nil && full:
+		return fmt.Errorf("refusing user pipe: the %s level of this account has full rights, and those of the server could not be checked: %w", level, err)
+	case err != nil:
+		return verifyUserServerOwner(conn, sid)
+	case !server.Owner:
+		return fmt.Errorf("refusing user pipe: server process SID %s is not the user-manager identity %s (possible squat)", server.SID, sid)
+	case server.Administrator != full:
+		return fmt.Errorf("refusing user pipe: full rights of the server: %t, of the %s level of this account: %t (possible squat)", server.Administrator, level, full)
+	}
+	return nil
+}
+
+// namedPipeServerPeer is the identity of the process that serves conn, Owner
+// when it runs as sid.
+func namedPipeServerPeer(conn net.Conn, sid string) (Peer, error) {
+	tok, err := namedPipeServerToken(conn, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE)
+	if err != nil {
+		return Peer{}, err
+	}
+	defer tok.Close()
+	return peerFromToken(tok, sid)
+}
+
+// accountIsAdministrator reports from the token of this process whether the
+// account sid is an administrator, known only when it is the account of this
+// process. Administrators is in the token of a limited process too, for deny
+// only: that account's background manager also has full rights.
+func accountIsAdministrator(sid string) (known, administrator bool, err error) {
+	tok := windows.GetCurrentProcessToken()
+	user, err := tok.GetTokenUser()
+	if err != nil {
+		return false, false, err
+	}
+	if !sidEqual(user.User.Sid.String(), sid) {
+		return false, false, nil
+	}
+	groups, err := tok.GetTokenGroups()
+	if err != nil {
+		return false, false, err
+	}
+	for _, group := range groups.AllGroups() {
+		if group.Sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			return true, true, nil
+		}
+	}
+	return true, false, nil
+}
+
 // pipeOwner is the owner of the pipe that conn has open.
 func pipeOwner(conn net.Conn) (string, error) {
 	h, ok := connHandle(conn)

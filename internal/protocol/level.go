@@ -86,12 +86,20 @@ type LevelStatus struct {
 	FullRights   *bool      `json:"fullRights,omitempty"`
 }
 
-// AccountLevels is the content of levels\<SID>.json in the data root.
+// AccountLevels is the content of levels\<SID>.json in the data root and one
+// account's entry in the system status.
 type AccountLevels struct {
 	SID     string                `json:"sid"`
 	Written time.Time             `json:"written"`
 	Levels  map[Level]LevelStatus `json:"levels"`
 }
+
+// Values of ServiceLevels.SessionAdmission: who gets a session manager at
+// sign-in. They are the modes of user-admission.json.
+const (
+	SessionAdmissionExplicit  = "explicit"
+	SessionAdmissionUnitFiles = "unit-files"
+)
 
 // ServiceLevels is the content of levels\service.json. The service writes it
 // last at its start: with the running service's process ID in it, the account
