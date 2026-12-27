@@ -24,7 +24,7 @@ func TestWindowsCapabilitiesAdvertiseNativeContracts(t *testing.T) {
 	system := (&Control{Units: &Manager{}, Users: &UserHost{}}).Capabilities()
 	want := []string{protocol.FeatureExecStop, protocol.FeatureJobLimits, protocol.FeatureLingerS4U, protocol.FeatureRestartBackoff, protocol.FeatureUnitUserS4U, protocol.FeatureUnitUserSession}
 	if !slices.Equal(system.Features, want) || !slices.Equal(system.JobLimits, jobLimitDirectives) ||
-		!slices.Equal(system.UserManagerModes, []string{userModeHeadlessS4U, userModeInteractive, userModeInteractiveAdmin}) ||
+		!slices.Equal(system.UserManagerModes, []string{userModeHeadlessS4U, userModeHeadlessSession, userModeInteractive, userModeInteractiveAdmin}) ||
 		!slices.Equal(system.ExperimentalUserManagerModes, []string{userModeHeadlessStoreURI}) {
 		t.Fatalf("system endpoint = %v %v %v %v", system.Features, system.JobLimits, system.UserManagerModes, system.ExperimentalUserManagerModes)
 	}

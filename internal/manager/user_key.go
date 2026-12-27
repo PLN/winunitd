@@ -30,7 +30,7 @@ type userSignIn struct {
 // meanwhile. All under h.mu.
 type userStart struct {
 	key    userKey
-	signIn *userSignIn // whose token it uses; nil for a logon of its own
+	signIn *userSignIn // whose token it uses; nil while it has a logon of its own
 	probed bool        // whether unit files were found, for a policy that asks for them
 	// withdrawn is set once the start is no longer wanted. A grant that comes
 	// back does not revive it.

@@ -141,6 +141,21 @@ func (api sessionLogonAPI) acquire(sid string) (tok *UserToken, id uint32, selec
 	return tok, id, true, err
 }
 
+// borrow returns acquire's token with the account and the session it is from.
+func (api sessionLogonAPI) borrow(sid string) (*UserToken, error) {
+	tok, id, _, err := api.acquire(sid)
+	if err != nil {
+		return tok, err
+	}
+	tok.SessionID, tok.Source = id, LingerTokenPathSession
+	if tok.Info, err = api.info(tok.native); err != nil {
+		err = fmt.Errorf("session %d: token identity: %w", id, err)
+	} else if !strings.EqualFold(tok.Info.SID, sid) {
+		err = fmt.Errorf("session %d: the token belongs to %s, not to %s", id, tok.Info.SID, sid)
+	}
+	return finishTokenAcquisition(tok, err)
+}
+
 // prepare turns the session's token into owner's primary token in session 0.
 // Every handle it obtains is owned by owner, the result as its native token.
 func (api sessionLogonAPI) prepare(owner *UserToken, source io.Closer) error {

@@ -39,6 +39,13 @@ func QueryFullUserToken(sessionID uint32, sid string) (*UserToken, error) {
 	return nativeSessionLogon.fullToken(sessionID, sid)
 }
 
+// BorrowSessionToken returns a copy, for session 0, of the full token of a session
+// where the account sid is signed in. What runs on it must end with that
+// sign-in. A non-nil token returned with an error must be closed too.
+func BorrowSessionToken(sid string) (*UserToken, error) {
+	return nativeSessionLogon.borrow(sid)
+}
+
 // SessionSignedIn reports whether the account sid is still signed in to
 // session id, by its token alone. A query that cannot tell counts as signed in.
 func SessionSignedIn(id uint32, sid string) bool {

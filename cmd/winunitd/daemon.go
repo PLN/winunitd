@@ -93,6 +93,7 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		ProbeUserUnits: stores.UnitFilesPresent,
 		Levels:         levels,
 		FullToken:      runtime.QueryFullUserToken,
+		BorrowToken:    runtime.BorrowSessionToken,
 		FullRights:     runtime.FullRights,
 		PrepareStore:   stores.Prepare,
 		// Session changes reach only this host; a logoff also ends system

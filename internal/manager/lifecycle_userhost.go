@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -136,6 +137,9 @@ func (h *UserHost) acceptUserLaunch(start *userStart, logon userLogon) (*userIns
 	}
 	inst := h.newUserInstanceLocked(start.key, userRecoveryDelay(previous), now)
 	inst.userLogon = logon
+	if start.key.level == protocol.LevelBackground {
+		inst.lender = start.signIn
+	}
 	h.managers[start.key] = inst // shutdown retains accepted work even before process creation
 	return inst, nil
 }
@@ -157,14 +161,14 @@ func (h *UserHost) applyUserLaunch(start *userStart, inst *userInstance, proc ru
 	superseded := h.closed || h.managers[inst.key] != inst || !h.startWantedLocked(start)
 	inst.nextStart = now.Add(inst.restartDelay)
 	if err != nil {
-		inst.err = message
+		inst.err, inst.code = message, launchCode(err)
 	}
 	if proc == nil {
 		if h.managers[inst.key] == inst && superseded {
 			delete(h.managers, inst.key)
 		}
 		if err == nil {
-			inst.err = "user manager launcher returned no process"
+			inst.err, inst.code = "user manager launcher returned no process", protocol.LevelCodeLaunchFailed
 		}
 	} else if err != nil {
 		inst.uncertain = true
@@ -172,6 +176,14 @@ func (h *UserHost) applyUserLaunch(start *userStart, inst *userInstance, proc ru
 		inst.startedAt = now
 	}
 	return superseded
+}
+
+func launchCode(err error) string {
+	var refused *runtime.StoreRefusedError
+	if errors.As(err, &refused) {
+		return protocol.LevelCodeStoreRefused
+	}
+	return protocol.LevelCodeLaunchFailed
 }
 
 // observeUserAlive records a liveness check that saw proc running. sampled is
@@ -209,7 +221,7 @@ func (h *UserHost) applyUserCleanup(inst *userInstance, err error, retainRecover
 			inst.proc = nil
 			inst.pid = 0
 			inst.uncertain = false
-			inst.err = "user manager exited; awaiting recovery"
+			inst.err, inst.code = "user manager exited; awaiting recovery", protocol.LevelCodeCrashed
 		} else {
 			delete(h.managers, inst.key)
 		}

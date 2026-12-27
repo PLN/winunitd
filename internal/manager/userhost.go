@@ -33,6 +33,9 @@ type UserHostConfig struct {
 	// FullToken is runtime.QueryFullUserToken: the token of a session-admin
 	// manager in the session where the account is signed in.
 	FullToken func(session uint32, sid string) (*runtime.UserToken, error)
+	// BorrowToken, if set, is runtime.BorrowSessionToken: the logon of a
+	// background manager when LingerToken fails and the account is signed in.
+	BorrowToken func(sid string) (*runtime.UserToken, error)
 	// FullRights, if set, reports whether a token has Administrators enabled.
 	FullRights func(*runtime.UserToken) (bool, error)
 	// PrepareStore, if set, returns the base directory for one launch. It may
@@ -107,8 +110,12 @@ type userInstance struct {
 	admissionRevision uint64
 	lingerRevision    uint64
 	userLogon
+	// lender is the sign-in that a background manager borrows. The manager ends
+	// with it, whatever the grant.
+	lender    *userSignIn
 	pid       int
 	uncertain bool
+	code      string // of err, one of protocol.LevelCode*
 	err       string
 	// oldName is whether this session manager has the pipe name without a
 	// level: no background manager wanted it at some moment of its run.
@@ -416,6 +423,7 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 		// Beside this start, which can take long. Without a free place, or when
 		// it fails, the next pass sees to it.
 		others.Go(func() { h.startSessionAdmin(signIn) })
+		others.Go(func() { h.wakeBackground(signIn) })
 	}
 	allow, probe := policy.decision(sid)
 	if probe {
@@ -652,7 +660,7 @@ func (h *UserHost) startLingerAccepted(rec runtime.LingerRecord, work *userNativ
 	if err != nil {
 		return err
 	}
-	tok, err = h.cfg.LingerToken(rec)
+	tok, err = h.backgroundToken(start, rec)
 	h.setLaunching(work, "")
 	if err != nil {
 		h.recordTokenFailure(start, err)
@@ -764,11 +772,9 @@ func (h *UserHost) stopUserLocked(ctx context.Context, key userKey, onlyIdle boo
 	inst := h.managers[key]
 	// A later logon cannot cancel cleanup that already started. Finish the
 	// retained obligation before reconciliation may create its replacement.
-	if onlyIdle && !h.closed && (inst == nil || !inst.uncertain) {
-		if h.mayRunLocked(key, true) {
-			h.mu.Unlock()
-			return nil
-		}
+	if onlyIdle && !h.closed && (inst == nil || !inst.uncertain && h.mayKeepLocked(inst)) {
+		h.mu.Unlock()
+		return nil
 	}
 	h.mu.Unlock()
 	return h.killUserInstance(ctx, inst)

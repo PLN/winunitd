@@ -14,6 +14,7 @@ const (
 	userModeInteractive      = "interactive"
 	userModeInteractiveAdmin = "interactive-admin"
 	userModeHeadlessS4U      = "headless-s4u"
+	userModeHeadlessSession  = "headless-session"
 	userModeHeadlessStoreURI = "headless-store-uri"
 )
 
@@ -35,6 +36,8 @@ func (h *UserHost) logonOf(level protocol.Level, token *runtime.UserToken) userL
 		l = userLogon{mode: userModeHeadlessS4U, logon: protocol.LevelLogonS4U}
 	case runtime.LingerTokenPathStoreURI:
 		l = userLogon{mode: userModeHeadlessStoreURI, logon: protocol.LevelLogonS4U}
+	case runtime.LingerTokenPathSession:
+		l.mode = userModeHeadlessSession
 	case "":
 		l.mode = userModeInteractive
 		if level == protocol.LevelSessionAdmin {

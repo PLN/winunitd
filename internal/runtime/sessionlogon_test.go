@@ -184,6 +184,23 @@ func TestSessionTokenPreparation(t *testing.T) {
 
 // The sign-out exception asks only the token query and the SID; a query that
 // cannot tell must not turn a failed session path into a failed start.
+func TestBorrowedSessionToken(t *testing.T) {
+	f := &fakeSessionAPI{sessions: []loggedOnSession{{ID: 3}}, users: map[uint32]string{3: aliceSID}, filtered: map[uint32]bool{3: true}}
+	api := f.api()
+	api.info = func(c io.Closer) (UserInfo, error) { return UserInfo{SID: c.(*fakeHandle).sid}, nil }
+	tok, err := api.borrow(aliceSID)
+	if err != nil || tok.SessionID != 3 || tok.Source != LingerTokenPathSession || tok.Info.SID != aliceSID {
+		t.Fatalf("token %+v, %v", tok, err)
+	}
+	f.allClosedBut(t, "primary 3")
+	api.info = func(io.Closer) (UserInfo, error) { return UserInfo{SID: bobSID}, nil }
+	f.opened, f.closed = nil, nil
+	if tok, err := api.borrow(aliceSID); err == nil || tok != nil {
+		t.Fatalf("token %+v of another account accepted: %v", tok, err)
+	}
+	f.allClosedBut(t)
+}
+
 func TestSessionSignedIn(t *testing.T) {
 	f := &fakeSessionAPI{users: map[uint32]string{1: aliceSID, 2: bobSID}, queryErr: map[uint32]error{4: errors.New("access denied")}}
 	api := f.api()

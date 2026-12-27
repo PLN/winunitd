@@ -39,6 +39,12 @@ func (h *UserHost) mayRunLocked(key userKey, probed bool) bool {
 	return false
 }
 
+// mayKeepLocked reports whether an instance may stay: its level is still granted,
+// and the sign-in it borrows, if any, has not ended. Caller holds h.mu.
+func (h *UserHost) mayKeepLocked(inst *userInstance) bool {
+	return h.mayRunLocked(inst.key, true) && (inst.lender == nil || h.sessions[inst.lender.session] == inst.lender)
+}
+
 // signedInLocked reports whether the account is signed in to any session.
 func (h *UserHost) signedInLocked(sid string) bool {
 	for _, signIn := range h.sessions {

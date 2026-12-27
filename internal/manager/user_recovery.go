@@ -57,7 +57,7 @@ func (h *UserHost) recordTokenFailure(start *userStart, err error) {
 		return
 	}
 	inst := h.newUserInstanceLocked(start.key, userRecoveryDelay(previous), now)
-	inst.err = message
+	inst.err, inst.code = message, protocol.LevelCodeLogonFailed
 	h.managers[start.key] = inst
 }
 
