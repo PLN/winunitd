@@ -2,9 +2,10 @@
 
 This is the product MSI for WinUnit Manager. It is separate from the unsigned
 beta package in `packaging/beta`. The product UpgradeCode is
-`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.6.5` uses
-ProductCode `EF15AFE1-7616-45DF-984D-B6BAE47419B0` and the release `0.6.5`.
-It upgrades the public releases `0.6.4` (ProductCode
+`A512B91F-1883-40FD-8EDB-5B8C5708DEEA`. Installer version `0.7.0` uses
+ProductCode `6D235D8F-A75C-4BC7-B920-0F770DA41349` and the release `0.7.0`.
+It upgrades the public releases `0.6.5` (ProductCode
+`EF15AFE1-7616-45DF-984D-B6BAE47419B0`), `0.6.4` (ProductCode
 `6B75F611-40EC-4923-B68C-145BAE627296`), `0.6.3` (ProductCode
 `5350D3B8-CE46-4956-BC25-6D000C6E4322`), `0.6.2` (ProductCode
 `6FC8D802-30F2-4E47-A7D2-E175BAAAE9E8`), `0.6.1` (ProductCode
@@ -27,15 +28,19 @@ Go, WiX, .NET, or Python.
 | --- | --- |
 | `%ProgramFiles%\winunitd\bin` | `winunitd.exe`, `winunitd-helper.exe`, `winctl.exe`, `winunit-notify.exe` |
 | `%ProgramFiles%\winunitd\doc` | License, notices, this document, the unit reference, and examples |
-| `%ProgramData%\winunitd` | `units`, `enabled`, `journal`, `runtime`, `linger`, `daemon` |
+| `%ProgramData%\winunitd` | `units`, `enabled`, `journal`, `runtime`, `linger`, `daemon`, `users`, `levels` |
 
 Examples are documentation only. The package does not enable them and does
-not copy them into `units`. User managers create `%LOCALAPPDATA%\winunitd`
-themselves. The MSI does not write user profiles.
+not copy them into `units`. The service creates `users` and `levels` itself: the
+units of users' `background` and `session-admin` managers, and the state of each
+user's [levels](USER-LEVELS.md). User managers in a session create their directory
+under `%LOCALAPPDATA%` themselves. The MSI does not write user profiles.
 
 Program Files grants modify access to SYSTEM and Administrators, and
 read/execute to Users. Machine data grants control to SYSTEM and
-Administrators only.
+Administrators only. There are two exceptions below it: a user who is no
+administrator controls the own `users\<SID>\background`, and can read the own
+state file in `levels`.
 
 ## Install, repair, and remove
 
@@ -81,6 +86,12 @@ The package registers the `winunitd` service (display name WinUnit Manager)
 as LocalSystem, automatic start, with arguments pointing at
 `%ProgramData%\winunitd`. It also registers the Application event source
 `winunitd` against the message table in `winunitd.exe`.
+
+The access list of the service is Windows' default for a service, plus the right
+to query its status for every account on the machine (`(A;;LC;;;AU)`). A program
+needs that to know whether the recorded state of a [level](USER-LEVELS.md#state-files)
+still holds. An install, an upgrade and a repair set this list, so changes of your own
+to it do not last.
 
 Do not run `winunitd install` or `winunitd uninstall` on a machine that uses
 this package. Those verbs are for a manual development service and do not
@@ -181,6 +192,20 @@ Manager so a live payload handle aborts in `service-prepare` instead of being
 closed at `InstallValidate`. The verbose MSI log includes that helper's
 standard error, including `abort replacement` and the locked file name.
 
+### Upgrading to 0.7.0
+
+The first start of 0.7.0 copies the units of lingering users from their profiles
+to `%ProgramData%\winunitd\users`; the originals stay. Read
+[the upgrade to 0.7.0](USER-LEVELS.md#the-upgrade-to-070) before you upgrade a machine
+where an administrator lingers: their units need one look afterwards, and their
+programs without administrator rights can no longer control that manager. The same
+document describes [going back to 0.6.5](USER-LEVELS.md#going-back-to-065).
+
+When this upgrade fails and rolls back, 0.6.5 goes on with the units in the
+profiles. The helper renames what 0.7.0 had copied to `users.rolled-back-<id>` and
+`levels-upgrade.json.rolled-back-<id>`; the next upgrade copies again. You can delete
+those.
+
 ### Upgrading from 0.6.0 or earlier
 
 The installed manager performs the maintenance shutdown. Through 0.6.0,
@@ -222,7 +247,7 @@ planned outage:
 4. Keep the `winunitd` service running. Stopping it would run the affected
    shutdown, and the MSI quiesces the running manager itself.
 5. Run the upgrade with a log, for example
-   `msiexec /i winunitd-0.6.5-x64.msi /qn /norestart /L*v upgrade.log`.
+   `msiexec /i winunitd-0.7.0-x64.msi /qn /norestart /L*v upgrade.log`.
    Check `winctl capabilities` as above. The new manager starts enabled
    units. Resume the triggers you paused, start any previously running
    manual units, and verify the workloads are healthy.
@@ -233,8 +258,9 @@ teardown immediately.
 ## Data kept across repair, upgrade, and remove
 
 Machine units, enable records, journals, timer state, linger records, and
-`daemon.log` live under `%ProgramData%\winunitd`. User managers keep their
-own trees under `%LOCALAPPDATA%\winunitd`. None of those files are MSI
+`daemon.log` live under `%ProgramData%\winunitd`, and so do the units of users'
+`background` and `session-admin` managers, under `users`. Managers of the level
+`session` keep their own trees under `%LOCALAPPDATA%`. None of those files are MSI
 file components. Repair and upgrade replace package binaries and metadata
 only. They do not overwrite unit files, reset enable records, or recreate
 user configuration. The mutable directories are permanent, so uninstall
@@ -272,7 +298,7 @@ rejects the transaction when any of the following is true:
 | The service account is not LocalSystem | Conflict. An unrelated service of the same name is left unchanged |
 | `--base-dir` is not `%ProgramData%\winunitd` | Conflict. A custom base directory is not adopted or relocated |
 | A registered scheduled-task definition, or a 64-bit machine `Run` or `RunOnce` value, names `winunitd.exe` | Conflict on install, repair, and upgrade. Uninstall still removes this package. Wrapper, script, and per-user launchers are left to the explicit migration step |
-| `%ProgramData%\winunitd` or `units`, `enabled`, `journal`, `runtime`, `linger`, or `daemon` is a reparse point, is not owned by SYSTEM or Administrators, or grants write access to another principal | Conflict. The helper does not follow the link and does not try to repair the target ACL |
+| `%ProgramData%\winunitd` or `units`, `enabled`, `journal`, `runtime`, `linger`, `daemon`, `users`, or `levels` is a reparse point, is not owned by SYSTEM or Administrators, or grants write access to another principal | Conflict. The helper does not follow the link and does not try to repair the target ACL |
 | A [compatibility floor](#compatibility-floor) is set and this package's build is below it, or the floor record cannot be trusted | Conflict on install, repair, and upgrade, with `preflight conflict: compatibility floor:` and the reason. Uninstall still proceeds |
 
 The launcher check looks for an explicit `winunitd.exe` reference. It
@@ -298,8 +324,8 @@ which grants control to SYSTEM and Administrators only.
 The package checks these directories before it changes anything, so one
 created by another account after that check and before the package
 secures the data root would keep its own owner and ACL. The system manager
-therefore checks `units`, `enabled`, `journal`, `runtime`, `linger` and
-`daemon` again each time it starts, with the same rules, on an open handle
+therefore checks `units`, `enabled`, `journal`, `runtime`, `linger`, `daemon`,
+`users` and `levels` again each time it starts, with the same rules, on an open handle
 that does not follow a link. An unsafe directory holds admission with
 `unsafe data directory:` and the reason, like an unusable
 [compatibility floor](#compatibility-floor), and the manager does not
@@ -431,8 +457,7 @@ manager read the record without waiting; it is replaced in one step, so they
 see either the old or the new record.
 
 A build's features are those its system endpoint reports to `winctl
-capabilities`; on Windows these are `exec-stop`, `job-limits`, `linger-s4u`
-and `restart-backoff`. `floor set` refuses a name this build does not list. A
+capabilities`. `floor set` refuses a name this build does not list. A
 build older than the first release with the floor cannot enforce it. The
 package already refuses to install a lower version while the product is
 installed; uninstalling and then installing such a build, or replacing files
