@@ -70,6 +70,10 @@ type sessionLogonAPI struct {
 	duplicate func(tok io.Closer) (io.Closer, error)
 	// setSession moves a primary token to session 0.
 	setSession func(tok io.Closer) error
+	// administrators reports whether Administrators is enabled in the token.
+	administrators func(tok io.Closer) (bool, error)
+	// info reads the account and its profile folders from the token.
+	info func(tok io.Closer) (UserInfo, error)
 }
 
 // orderSessions puts active sessions first, then disconnected ones, each by
@@ -135,6 +139,21 @@ func (api sessionLogonAPI) acquire(sid string) (tok *UserToken, id uint32, selec
 		err = fmt.Errorf("session %d: %w", id, err)
 	}
 	return tok, id, true, err
+}
+
+// borrow returns acquire's token with the account and the session it is from.
+func (api sessionLogonAPI) borrow(sid string) (*UserToken, error) {
+	tok, id, _, err := api.acquire(sid)
+	if err != nil {
+		return tok, err
+	}
+	tok.SessionID, tok.Source = id, LingerTokenPathSession
+	if tok.Info, err = api.info(tok.native); err != nil {
+		err = fmt.Errorf("session %d: token identity: %w", id, err)
+	} else if !strings.EqualFold(tok.Info.SID, sid) {
+		err = fmt.Errorf("session %d: the token belongs to %s, not to %s", id, tok.Info.SID, sid)
+	}
+	return finishTokenAcquisition(tok, err)
 }
 
 // prepare turns the session's token into owner's primary token in session 0.

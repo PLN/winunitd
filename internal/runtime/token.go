@@ -17,9 +17,11 @@ var ErrNoUserToken = errors.New("no user token (fail closed)")
 // environment. Interactive acquisition uses WTS; headless acquisition uses S4U.
 type UserToken struct {
 	Info UserInfo
-	// SessionID is the selected interactive session; headless tokens use zero.
+	// SessionID is the selected interactive session; headless tokens use zero. A
+	// borrowed token runs in session 0 and names the session it is a copy from.
 	SessionID uint32
-	// Source is how a linger token was obtained: "s4u" or "store-uri".
+	// Source is how a linger token was obtained: "s4u", "store-uri" or
+	// "session".
 	// Empty for WTS interactive tokens and test fakes.
 	Source string
 	// native is the OS token (Windows HANDLE). Callers outside this
@@ -89,6 +91,9 @@ func closeTokenAttempt(t *UserToken, keep int) error {
 	t.cleanup = append(t.cleanup[:keep], attempt.cleanup...)
 	return err
 }
+
+// FullRights reports whether the token has Administrators enabled.
+func FullRights(t *UserToken) (bool, error) { return tokenHasFullRights(t) }
 
 // TokenSource returns a user token for a session. The production
 // implementation is WTSQueryUserToken only. A non-nil token returned with an

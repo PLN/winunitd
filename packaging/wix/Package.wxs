@@ -22,7 +22,7 @@
 		undo the new package's start.
 	-->
 	<Package Name="WinUnit Manager" Manufacturer="PLN" Version="$(PackageVersion)"
-		ProductCode="EF15AFE1-7616-45DF-984D-B6BAE47419B0"
+		ProductCode="6D235D8F-A75C-4BC7-B920-0F770DA41349"
 		UpgradeCode="A512B91F-1883-40FD-8EDB-5B8C5708DEEA"
 		Scope="perMachine" Language="1033" InstallerVersion="500">
 		<MajorUpgrade DowngradeErrorMessage="A newer package is installed." Schedule="afterInstallExecute" />
@@ -56,6 +56,12 @@
 								FailureActionsWhen="failedToStopOrReturnedError" PreShutdownDelay="180000" />
 							<util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
 								ThirdFailureActionType="restart" RestartServiceDelayInSeconds="1" ResetPeriodInDays="49710" />
+							<!-- Windows' default list for a service, plus query status for
+							     Authenticated Users: a process outside a session, such as
+							     a standard user's background manager, asks whether the
+							     service runs before it trusts the state files in levels.
+							     InstallServices applies it on install, upgrade and repair. -->
+							<PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;LC;;;AU)" />
 						</ServiceInstall>
 						<!-- Wait here is the stock ServiceControl backstop. The embedded
 						     helper already stopped the service for 180 seconds. -->

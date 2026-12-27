@@ -69,6 +69,7 @@ type UserHostSnapshot struct {
 	LingerError            string                `json:"lingerError,omitempty"`
 	Instances              []UserManagerStatus   `json:"instances"`
 	Recovery               []UserRecoveryStatus  `json:"recovery"`
+	UserLevels             []AccountLevels       `json:"userLevels,omitempty"` // as in MachineStatus
 	Sessions               []UserSessionSnapshot `json:"sessions"`
 	SessionFailures        []UserSessionFailure  `json:"sessionFailures,omitempty"`
 	OmittedSessionFailures int                   `json:"omittedSessionFailures,omitempty"`

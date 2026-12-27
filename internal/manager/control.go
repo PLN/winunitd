@@ -67,6 +67,8 @@ func (c *Control) Handle(ctx context.Context, method string, params json.RawMess
 			sr.Machine.UserNativeWork = users.native
 			sr.Machine.UserRecovery = users.recovery
 			sr.Machine.UserInstances = users.instances
+			sr.Machine.UserLevels = users.levels
+			sr.Machine.UserLevelsError = users.levelsError
 			sr.Machine.UserAdmissionError = users.admissionError
 			sr.Machine.UserSessionFailures = users.sessionFailures
 			sr.Machine.OmittedUserSessionFailures = users.omittedFailures

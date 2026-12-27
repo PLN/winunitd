@@ -139,7 +139,7 @@ func TestUserRecoveryLingerScanConfirmsRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.mu.Lock()
-		first := h.bySID[testSIDA]
+		first := h.managers[backgroundKey(testSIDA)]
 		h.mu.Unlock()
 		if first == nil || first.proc == nil {
 			t.Fatal("linger did not start a manager")
@@ -152,7 +152,7 @@ func TestUserRecoveryLingerScanConfirmsRuntime(t *testing.T) {
 		now = now.Add(time.Minute)
 		h.StartLingering()
 		h.mu.Lock()
-		next := h.bySID[testSIDA]
+		next := h.managers[backgroundKey(testSIDA)]
 		h.mu.Unlock()
 		if next == nil || next == first || next.proc == nil {
 			t.Fatalf("observed=%t: linger scan did not relaunch", observed)
@@ -170,7 +170,10 @@ func TestUserRecoveryLingerScanConfirmsRuntime(t *testing.T) {
 func userRestartDelay(h *UserHost, sid string) time.Duration {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.bySID[sid].restartDelay
+	if inst := h.managers[sessionKey(sid)]; inst != nil {
+		return inst.restartDelay
+	}
+	return h.managers[backgroundKey(sid)].restartDelay
 }
 
 func TestUserRecoveryRevocationAndShutdownCancelWaiting(t *testing.T) {
@@ -212,7 +215,7 @@ func TestUserRecoveryPeriodicLingerScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mu.Lock()
-	inst := h.bySID[testSIDA]
+	inst := h.managers[backgroundKey(testSIDA)]
 	inst.proc.(*fakeUserMgr).alive.Store(false)
 	h.mu.Unlock()
 	elapsed.Store(int64(userRecoveryMinDelay))
@@ -269,19 +272,19 @@ func TestUserRecoveryIgnoresStaleLivenessObservation(t *testing.T) {
 	h.cfg.Now = func() time.Time { return now }
 	h.Logon(1)
 	h.mu.Lock()
-	inst := h.bySID[testSIDA]
+	inst := h.managers[sessionKey(testSIDA)]
 	h.mu.Unlock()
 	now = now.Add(userRecoveryStableTime)
-	h.observeUserAlive(testSIDA, inst, &fakeUserMgr{sid: testSIDA}, now)
-	h.observeUserAlive(testSIDA, &userInstance{startedAt: inst.startedAt, proc: inst.proc}, inst.proc, now)
-	h.observeUserAlive(testSIDA, inst, procs[testSIDA], inst.startedAt.Add(-time.Second))
+	h.observeUserAlive(inst, &fakeUserMgr{sid: testSIDA}, now)
+	h.observeUserAlive(&userInstance{key: inst.key, startedAt: inst.startedAt, proc: inst.proc}, inst.proc, now)
+	h.observeUserAlive(inst, procs[testSIDA], inst.startedAt.Add(-time.Second))
 	h.mu.Lock()
 	stale := inst.aliveAt
 	h.mu.Unlock()
 	if !stale.IsZero() {
 		t.Fatalf("stale observation recorded at %v", stale)
 	}
-	h.observeUserAlive(testSIDA, inst, procs[testSIDA], now)
+	h.observeUserAlive(inst, procs[testSIDA], now)
 	h.mu.Lock()
 	current := inst.aliveAt
 	h.mu.Unlock()

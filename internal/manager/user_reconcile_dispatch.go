@@ -3,8 +3,9 @@ package manager
 import "slices"
 
 // Reserve native capacity before spawning; a slow earlier query does not delay
-// later sessions when another place is available.
-func (h *UserHost) dispatchReconcileRequests(requests map[uint32]uint64) {
+// later sessions when another place is available. It reports whether every
+// session got its query.
+func (h *UserHost) dispatchReconcileRequests(requests map[uint32]uint64) bool {
 	ids := make([]uint32, 0, len(requests))
 	for id := range requests {
 		ids = append(ids, id)
@@ -31,4 +32,5 @@ func (h *UserHost) dispatchReconcileRequests(requests map[uint32]uint64) {
 	for _, id := range ids[started:] {
 		h.finishSessionRequest(id, requests[id])
 	}
+	return started == len(ids)
 }

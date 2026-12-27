@@ -64,7 +64,7 @@ func TestWindowsLingerBootNoSessionAndLogoff(t *testing.T) {
 		Start: func(spec runtime.UserManagerSpec) (runtime.UserManagerProc, error) {
 			args := runtime.UserManagerArgs(spec.SID, spec.ExtraArgs)
 			cmd := exec.Command(spec.Exe, args...)
-			cmd.Env = append(append([]string{}, spec.Env...), "WINUNITD_TEST_DAEMON=1", "WINUNITD_TEST_USER_PIPE="+pipeName)
+			cmd.Env = append(append([]string{}, spec.Env...), "WINUNITD_TEST_DAEMON=1", "WINUNITD_TEST_ADMINISTRATORS=0", "WINUNITD_TEST_USER_PIPE="+pipeName)
 			cmd.Stdout = logf
 			cmd.Stderr = logf
 			if err := cmd.Start(); err != nil {
@@ -106,7 +106,7 @@ func TestWindowsLingerBootNoSessionAndLogoff(t *testing.T) {
 		Start: func(spec runtime.UserManagerSpec) (runtime.UserManagerProc, error) {
 			args := runtime.UserManagerArgs(spec.SID, spec.ExtraArgs)
 			cmd := exec.Command(spec.Exe, args...)
-			cmd.Env = append(append([]string{}, spec.Env...), "WINUNITD_TEST_DAEMON=1", "WINUNITD_TEST_USER_PIPE="+pipeName)
+			cmd.Env = append(append([]string{}, spec.Env...), "WINUNITD_TEST_DAEMON=1", "WINUNITD_TEST_ADMINISTRATORS=0", "WINUNITD_TEST_USER_PIPE="+pipeName)
 			cmd.Stdout = logf
 			cmd.Stderr = logf
 			if err := cmd.Start(); err != nil {

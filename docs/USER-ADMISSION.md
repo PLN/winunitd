@@ -1,5 +1,10 @@
 # Interactive user admission policy
 
+This policy allows the [level](USER-LEVELS.md) `session`: a manager in the user's
+session, with the rights of that session. The levels `background` (linger) and
+`session-admin` (`user-levels.json`) are allowed separately, and nothing here grants
+them. "Manager" below means the `session` manager unless it says otherwise.
+
 Status: admission, reconciliation and bounded recovery are implemented, with selected genuine SYSTEM/interactive and headless-user qualification. The [R4 evidence ledger](R4-EVIDENCE.md) records delivered behavior and the remaining session/security matrix. Dedicated admission administration commands and installer controls remain pending. Interactive user managers default to administrator-enabled admission.
 
 Interactive admission is machine-configurable. The default is conservative: an administrator explicitly enables individual users. An optional machine-wide rule delegates interactive admission to the presence of user unit files. Installing winunitd does not enable that delegation automatically.
@@ -32,7 +37,7 @@ Reads are limited to 64 KiB. Unknown fields/modes/overrides, duplicate keys, inv
 
 ## File-based delegation
 
-- Check the target user's actual unit directory, resolved through their profile and known-folder facilities. Do not derive it from the broker's environment or search other users' directories.
+- Check the target user's actual unit directory for this level, resolved through their profile and known-folder facilities: `%LOCALAPPDATA%\winunitd\units`, or `%LOCALAPPDATA%\winunitd-session\units` for a user who [lingered at the upgrade to 0.7.0](USER-LEVELS.md#the-upgrade-to-070). Do not derive it from the broker's environment or search other users' directories.
 - A qualifying entry is a regular file with a recognized unit filename in that directory. Empty directories, unrelated files, built-in targets, and enablement links alone do not qualify. Do not follow untrusted reparse points to grant admission outside the intended directory.
 - Presence admits the user manager; it does not enable or start every discovered unit. Existing unit enablement, dependency, and configuration-validation rules still govern workloads.
 - A recognized file with invalid contents may admit the manager so it can report diagnostics. The privileged broker does not parse or execute user commands to decide admission; configuration validation runs in the user manager.
@@ -44,18 +49,18 @@ This rule intentionally allows an otherwise unlisted user to opt in by creating 
 
 ## Lifecycle and linger
 
-Persist identity by SID, not account name or session ID. Keep one manager per admitted SID across multiple sessions. Recheck policy and operation generation after asynchronous probes/token lookup and before launch or recovery, including late successful launches.
+Persist identity by SID, not account name or session ID. Keep one `session` manager per admitted SID across multiple sessions. Recheck policy and operation generation after asynchronous probes/token lookup and before launch or recovery, including late successful launches.
 
-Once the daemon accepts the changed policy, explicitly disabling admission prevents further interactive launches/recovery and stops a manager authorized solely by interactive admission. File edits take effect on the next successful policy check. Failed cleanup remains visible and retryable; revocation never discards ownership. A mode change must reconcile existing users through the same lifecycle machinery.
+Once the daemon accepts the changed policy, explicitly disabling admission prevents further interactive launches/recovery and stops the user's `session` manager. File edits take effect on the next successful policy check. Failed cleanup remains visible and retryable; revocation never discards ownership. A mode change must reconcile existing users through the same lifecycle machinery.
 
-Headless linger remains a separate explicit administrator-controlled grant. Neither a user unit file nor interactive enablement grants boot-time S4U logon. Changing interactive policy does not silently revoke an existing linger grant; diagnostics and administration must show both permissions and the running manager's mode.
+Headless linger remains a separate explicit administrator-controlled grant. Neither a user unit file nor interactive enablement grants boot-time S4U logon. Changing interactive policy does not touch an existing linger grant or its `background` manager; `winctl levels` shows each level with its state.
 
 Do not silently preserve all-user alpha behavior by populating an allowlist or selecting delegation during migration. The operator must explicitly choose the intended accounts or opt into the file-based rule before updating a deployment that needs interactive user managers. Existing deployments are not changed merely by updating this repository.
 
 ## Admission capacity
 
-The broker retains at most 128 user-manager instances, including failed launches
-and uncertain cleanup. New users are rejected as busy at capacity; successful
+The broker retains managers for at most 128 users, at whatever levels, including
+failed launches and uncertain cleanup. New users are rejected as busy at capacity; successful
 cleanup releases the slot. Existing users can still be stopped and reconciled.
 Interactive mappings, pending requests and retained session observations are
 each capped at 4096. Failed token/profile lookups consume observation capacity
@@ -68,11 +73,10 @@ and interpreted as logoffs.
 Four native admission workers are shared by logon and linger requests. Session
 reconciliation, policy refresh and linger scanning each have one reserved owned
 slot. The reconciliation and linger slots are held only while they look; the starts
-that follow use the four workers, one user beside the other, and a start that hangs
-holds up neither the other users nor the next pass. The session listener queues
-cleanup using four wait workers with one entry
-per retained SID. A timed-out native stop remains owned per process, so the
-128-instance cap also bounds retained user-process stop attempts. These fixed
+that follow use the four workers, one beside the other, and a start that hangs
+holds up neither the other users nor the next pass. Cleanup has four workers of its
+own and one queue entry per manager. A stop that takes too long stays owned, once per
+manager: at most 384, three levels for each of 128 users. These fixed
 limits are implementation bounds; configurable quotas remain future work.
 
 ## User-manager recovery
@@ -83,7 +87,7 @@ identify token/profile lookup, invalid identity or delegated admission probing
 without granting ownership. [Snapshot limits and clearing rules](OPERATIONS.md#immutable-decision-snapshots)
 describe the bounded details and how recovery removes obsolete errors.
 
-Launch failures and rapid manager exits use per-SID exponential delays of 1, 2,
+Launch failures and rapid manager exits use exponential delays per user and level of 1, 2,
 4, 8, 16, 32 and at most 60 seconds. A minute of confirmed runtime resets the
 delay: the time from launch to the start of the last user-host liveness check,
 including session and linger reconciliation, that saw the same manager process
@@ -96,12 +100,13 @@ sessions avoid another token acquisition before that time. Linger token failures
 also retain a delayed record, and periodic reconciliation retries enabled linger
 records after processing interactive sessions.
 
-Recovery records share the 128-instance limit. Logoff, explicit revocation,
-disable-linger when no admitted session remains, and shutdown cancel their
+Recovery records share the limit of 128 users. Logoff and explicit revocation for the
+levels in the session, disable-linger for `background`, and shutdown cancel their
 applicable recovery. Failed or pending native cleanup must still complete before
 replacement. Each admitted retry obtains a fresh token. Status exposes bounded
 per-SID `userRecovery` entries with starting/waiting/cleanup state, the last error
-and the earliest retry time when waiting. No separate per-user timer goroutine is
+and the earliest retry time when waiting; `userLevels` has the same for every level.
+No separate per-user timer goroutine is
 created. Selected native headless profile/crash qualification is recorded in the
 [R4 ledger](R4-EVIDENCE.md#current-implementation-and-remaining-identity-matrix);
 the broader identity/session matrix remains open.
@@ -170,7 +175,7 @@ Application-channel unit does not grant access to that channel. The
 records explicit headless-account access. Its fixtures also publish probe events
 and therefore need a separate write grant; ordinary subscriptions need read access.
 
-Admission snapshots are copied and revisioned. Delayed file probes and token lookups recheck their session request and policy revision. A start that was accepted goes on as long as its user has an admitted session or a linger grant: a repeated event, the periodic pass or a policy change for somebody else does not end it. The end of the last session, a removed or changed grant it logs on with, or a denying policy does, also when the same session or grant comes back meanwhile. Explicit revocation respects an independent linger grant; disabling that last grant cannot keep a manager through a revoked interactive session.
+Admission snapshots are copied and revisioned. Delayed file probes and token lookups recheck their session request and policy revision. A start that was accepted goes on as long as its level is still allowed and the sign-in it uses, if any, lasts: a repeated event, the periodic pass or a policy change for somebody else does not end it. The end of that sign-in does, also when the user has another session; the next check then starts the manager there. So does a removed or changed grant, or a denying policy, also when the same grant comes back meanwhile. Each level has its own grant: revoking one neither stops nor keeps the manager of another.
 
 Session reconciliation applies successful enumerations as authoritative snapshots:
 missing sessions invalidate pending token requests and release interactive ownership.
@@ -179,7 +184,9 @@ when another session for the same SID replaces the old one. Failed enumeration
 preserves current ownership. Snapshots overlapping newer logon/logoff, policy,
 shutdown or reconciliation decisions are discarded; later passes retry.
 Exited interactive managers obtain fresh tokens before recovery, and failed idle
-cleanup remains tracked for retry. Independent linger grants remain effective.
+cleanup remains tracked for retry. Linger grants are not affected, nor are `background`
+managers, except one that [borrowed the sign-in](USER-LEVELS.md#what-differs-between-the-levels)
+of a session that ended.
 Recovery uses the bounded workers and backoff described above. Selected native
 crash/logoff observations are recorded in the R4 ledger; the complete concurrent
 user/session transition matrix remains open.

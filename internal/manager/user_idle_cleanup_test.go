@@ -21,8 +21,8 @@ func TestUserIdleCleanupDoesNotBlockSessionListener(t *testing.T) {
 	p := &failingUserMgr{release: release}
 	p.alive.Store(true)
 	h.mu.Lock()
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p}
-	h.sessions[1] = testSIDA
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p}
+	h.sessions[1] = &userSignIn{session: 1, sid: testSIDA}
 	h.mu.Unlock()
 	ch := make(chan runtime.SessionChange, 2)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -59,15 +59,15 @@ func TestUserIdleCleanupSkipsBusyGatesAndCoalesces(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 8; i++ {
-		sid := fmt.Sprintf("S-1-5-21-1-2-3-%d", 2000+i)
+		key := sessionKey(fmt.Sprintf("S-1-5-21-1-2-3-%d", 2000+i))
 		p := &fakeUserMgr{}
 		p.alive.Store(true)
-		h.bySID[sid] = &userInstance{sid: sid, proc: p}
-		unlocks = append(unlocks, h.ops.lock(sid))
+		h.managers[key] = &userInstance{key: key, proc: p}
+		unlocks = append(unlocks, h.ops.lock(key.String()))
 	}
-	for sid := range h.bySID {
+	for key := range h.managers {
 		for i := 0; i < 100; i++ {
-			h.queueIdleCleanup(sid)
+			h.queueIdleCleanup(key)
 		}
 	}
 	h.mu.Lock()
@@ -76,9 +76,9 @@ func TestUserIdleCleanupSkipsBusyGatesAndCoalesces(t *testing.T) {
 	}
 	p := &fakeUserMgr{}
 	p.alive.Store(true)
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p}
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p}
 	h.mu.Unlock()
-	h.queueIdleCleanup(testSIDA)
+	h.queueIdleCleanup(sessionKey(testSIDA))
 	waitCond(t, func() bool { return !p.Alive() })
 }
 
@@ -106,7 +106,7 @@ func TestUserCleanupDeadlineOwnsLivenessProbe(t *testing.T) {
 	unblock := func() { once.Do(func() { close(p.release) }) }
 	defer unblock()
 	t.Cleanup(h.Close)
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p}
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	if err := h.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -128,17 +128,17 @@ func TestUserIdleCleanupBoundsWorkers(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	var procs []*failingUserMgr
-	var sids []string
+	var keys []userKey
 	for i := 0; i < 12; i++ {
-		sid := fmt.Sprintf("S-1-5-21-1-2-3-%d", 3000+i)
+		key := sessionKey(fmt.Sprintf("S-1-5-21-1-2-3-%d", 3000+i))
 		p := &failingUserMgr{release: release}
 		p.alive.Store(true)
 		procs = append(procs, p)
-		sids = append(sids, sid)
-		h.bySID[sid] = &userInstance{sid: sid, proc: p}
+		keys = append(keys, key)
+		h.managers[key] = &userInstance{key: key, proc: p}
 	}
-	for _, sid := range sids {
-		h.queueIdleCleanup(sid)
+	for _, key := range keys {
+		h.queueIdleCleanup(key)
 	}
 	waitCond(t, func() bool {
 		var calls int32
@@ -148,13 +148,13 @@ func TestUserIdleCleanupBoundsWorkers(t *testing.T) {
 		return calls == userIdleCleanupWorkers
 	})
 	for i := 0; i < 100; i++ {
-		for _, sid := range sids {
-			h.queueIdleCleanup(sid)
+		for _, key := range keys {
+			h.queueIdleCleanup(key)
 		}
-		h.queueIdleCleanup("unknown")
+		h.queueIdleCleanup(sessionKey("unknown"))
 	}
 	h.mu.Lock()
-	if h.idleDispatch.active != userIdleCleanupWorkers || len(h.idleDispatch.pending) != len(sids) {
+	if h.idleDispatch.active != userIdleCleanupWorkers || len(h.idleDispatch.pending) != len(keys) {
 		t.Error("cleanup dispatch exceeded its worker or coalescing bound")
 	}
 	h.mu.Unlock()
@@ -165,16 +165,16 @@ func TestUserIdleCleanupFinishesUncertainStopAfterNewLogon(t *testing.T) {
 	t.Cleanup(h.Close)
 	p := &fakeUserMgr{}
 	p.alive.Store(true)
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p, uncertain: true}
-	h.sessions[2] = testSIDA
-	h.queueIdleCleanup(testSIDA)
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p, uncertain: true}
+	h.sessions[2] = &userSignIn{session: 2, sid: testSIDA}
+	h.queueIdleCleanup(sessionKey(testSIDA))
 	waitCond(t, func() bool { return h.ManagerCount() == 0 })
 	if p.Alive() {
 		t.Fatal("new logon abandoned already accepted cleanup")
 	}
 }
 
-// Hold each SID gate to keep the notification dispatcher from racing the
+// Hold each gate to keep the notification dispatcher from racing the
 // separately accepted cleanup. Completed owners must not accumulate queue
 // entries when new SIDs keep arriving before the dispatcher gets its next turn.
 func TestUserIdleCleanupBoundsRetiredSIDChurn(t *testing.T) {
@@ -188,26 +188,27 @@ func TestUserIdleCleanupBoundsRetiredSIDChurn(t *testing.T) {
 			unlock()
 		}
 	}()
-	for id := uint32(1); id <= 4*maxTrackedUserManagers; id++ {
+	for id := uint32(1); id <= 4*maxTrackedUserAccounts; id++ {
 		h.Logon(id)
 		sid := h.recordLogoff(id)
 		if sid == "" {
 			t.Fatal("churn logon was not accepted")
 		}
-		unlocks = append(unlocks, h.ops.lock(sid))
-		h.queueIdleCleanup(sid)
+		key := sessionKey(sid)
+		unlocks = append(unlocks, h.ops.lock(key.String()))
+		h.queueIdleCleanup(key)
 		h.mu.Lock()
-		inst := h.bySID[sid]
+		inst := h.managers[key]
 		pending := len(h.idleDispatch.pending)
 		h.mu.Unlock()
 		if pending > maxUserIdleRequests {
 			t.Fatalf("retired SID queue grew to %d with only one owned manager", pending)
 		}
-		// Model an independent, already accepted cleanup retaining the SID gate.
+		// Model an independent, already accepted cleanup retaining the gate.
 		if err := inst.proc.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		h.applyUserCleanup(sid, inst, nil, false)
+		h.applyUserCleanup(inst, nil, false)
 	}
 	if h.ManagerCount() != 0 {
 		t.Fatal("churn left an owned manager")

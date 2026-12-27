@@ -123,7 +123,7 @@ func TestSystemSnapshotRetainsCleanupAndReplacementIdentity(t *testing.T) {
 
 func TestSystemSnapshotBoundsIncludeUserDiagnostics(t *testing.T) {
 	h := NewUserHost(UserHostConfig{})
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, err: strings.Repeat("x", maxSnapshotBytes)}
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), err: strings.Repeat("x", maxSnapshotBytes)}
 	client := snapshotControlClient(t, &Control{Units: testManager(t, nil), Users: h})
 	got, err := client.Snapshot(context.Background())
 	var pe *protocol.Error

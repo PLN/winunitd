@@ -11,16 +11,16 @@ import (
 
 const userShutdownWorkers = 4
 
-// One retained pass owns this bounded worker group. A blocked SID gate does not
-// delay every other user's stop, and retries join rather than duplicate workers.
+// One retained pass owns this bounded worker group. A blocked gate does not
+// delay every other manager's stop, and retries join rather than duplicate workers.
 func (h *UserHost) shutdownPass(ctx context.Context) error {
 	managers := h.acceptUserShutdown()
 	// Ask all before waiting for any: they share one moment, however many there
 	// are. One whose launch still has to return is terminated then.
-	sids := make([]string, 0, len(managers))
-	for sid, inst := range managers {
-		h.askUserManager(sid, inst)
-		sids = append(sids, sid)
+	keys := make([]userKey, 0, len(managers))
+	for key, inst := range managers {
+		h.askUserManager(inst)
+		keys = append(keys, key)
 	}
 	h.mu.Lock()
 	dispatch := h.idleDispatch
@@ -38,24 +38,24 @@ func (h *UserHost) shutdownPass(ctx context.Context) error {
 	defer cancel()
 	var next int
 	var workers sync.WaitGroup
-	for i := 0; i < userShutdownWorkers && i < len(sids); i++ {
+	for i := 0; i < userShutdownWorkers && i < len(keys); i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for {
 				mu.Lock()
-				if next == len(sids) || ctx.Err() != nil {
+				if next == len(keys) || ctx.Err() != nil {
 					mu.Unlock()
 					return
 				}
-				sid := sids[next]
+				key := keys[next]
 				next++
 				mu.Unlock()
-				record(h.stopUserForShutdown(ctx, grace, sid))
+				record(h.stopUserForShutdown(ctx, grace, key))
 			}
 		}()
 	}
-	// Unknown-SID token work and close retries get their own progress path.
+	// Token work without an account and close retries get their own progress path.
 	h.drainNativeUserWork(ctx, grace, record)
 	workers.Wait()
 	if dispatch != nil {
@@ -75,29 +75,28 @@ func (h *UserHost) shutdownPass(ctx context.Context) error {
 // stopUserForShutdown stops one user manager, but does not wait longer than
 // grace for a launch that Windows does not return from. A manager that is
 // already stopping holds the same gate and is waited for.
-func (h *UserHost) stopUserForShutdown(ctx, grace context.Context, sid string) error {
-	unlock, free := h.ops.tryLock(sid) // with many users, grace can be over already
+func (h *UserHost) stopUserForShutdown(ctx, grace context.Context, key userKey) error {
+	unlock, free := h.ops.tryLock(key.String()) // with many users, grace can be over already
 	if !free {
 		var err error
-		if unlock, err = h.ops.lockContext(grace, sid); err != nil {
-			if left := h.launchLeftBehind(sid); left != nil && ctx.Err() == nil {
+		if unlock, err = h.ops.lockContext(grace, key.String()); err != nil {
+			if left := h.launchLeftBehind(key); left != nil && ctx.Err() == nil {
 				return left
 			}
-			return h.stopUser(ctx, sid, false)
+			return h.stopUser(ctx, key, false)
 		}
 	}
 	defer unlock()
-	return h.stopUserLocked(ctx, sid, false)
+	return h.stopUserLocked(ctx, key, false)
 }
 
 // launchLeftBehind is the error for a creation that Windows has not returned from
-// and that holds the SID gate. A logon that hangs does not: that user can have a
-// manager from a session.
-func (h *UserHost) launchLeftBehind(sid string) error {
+// and that holds the manager's gate. A logon that hangs does not.
+func (h *UserHost) launchLeftBehind(key userKey) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for w := range h.nativeWork {
-		if w.sid == sid && w.gated && w.launching != "" {
+		if w.start != nil && w.start.key == key && w.gated && w.launching != "" {
 			return fmt.Errorf("%s: %w", w.launching, ErrLaunchPending)
 		}
 	}

@@ -10,6 +10,8 @@ import (
 const (
 	LingerTokenPathS4U      = "s4u"
 	LingerTokenPathStoreURI = "store-uri"
+	// LingerTokenPathSession is the source of a token from BorrowSessionToken.
+	LingerTokenPathSession = "session"
 )
 
 // LOGON32 / LsaLogonUser logon types (winnt.h). The CredMan/LSA URI

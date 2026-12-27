@@ -21,7 +21,7 @@ func TestExitedManagerWaitsWhileItsLogonFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mu.Lock()
-	p := h.bySID[testSIDA].proc.(*fakeUserMgr)
+	p := h.managers[backgroundKey(testSIDA)].proc.(*fakeUserMgr)
 	h.mu.Unlock()
 	var logons atomic.Int32
 	h.cfg.LingerToken = func(runtime.LingerRecord) (*runtime.UserToken, error) {
@@ -113,7 +113,7 @@ func TestHangingUserHoldsUpNobodyElse(t *testing.T) {
 			waitCond(t, func() bool { return h.NativeWorkCount() == 1 })
 			var pass atomic.Bool
 			go func() { h.Reconcile(); h.StartLingering(); pass.Store(true) }()
-			waitCond(t, pass.Load) // a hanging lookup delays it by sessionUserWait
+			waitCond(t, pass.Load)
 			for _, sid := range sids {
 				if !h.Alive(sid) {
 					t.Errorf("%s did not start", sid)

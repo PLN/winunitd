@@ -15,21 +15,27 @@ import (
 // WatchSessionsInterval is how often WatchSessions looks without a wakeup.
 const WatchSessionsInterval = 2 * time.Second
 
-// InteractiveSessions returns session IDs that are logged on (active,
-// connected, or disconnected). Session 0 and listen sockets are skipped.
+// InteractiveSessions returns the IDs of the sessions that can have a user. Only
+// a query of the user tells whether one is signed in. Session 0 and listen
+// sockets are skipped.
 func InteractiveSessions() ([]uint32, error) {
 	sessions, err := enumerateSessions()
 	if err != nil {
 		return nil, err
 	}
+	return userSessionIDs(sessions), nil
+}
+
+// userSessionIDs leaves out only listen sockets: a signed-in session passes
+// through the other states while it reconnects, and is no sign-out then.
+func userSessionIDs(sessions []windows.WTS_SESSION_INFO) []uint32 {
 	var ids []uint32
 	for _, s := range sessions {
-		switch s.State {
-		case windows.WTSActive, windows.WTSConnected, windows.WTSDisconnected:
+		if s.State != windows.WTSListen {
 			ids = append(ids, s.SessionID)
 		}
 	}
-	return ids, nil
+	return ids
 }
 
 // enumerateSessions lists every session but session 0, in any state. The

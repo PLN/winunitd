@@ -31,6 +31,7 @@ func (h *UserHost) recordSessionFailure(origin userSessionOrigin, sid, stage str
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed || !origin.currentLocked(h) {
 		return
 	}
@@ -45,12 +46,25 @@ func (h *UserHost) recordSessionFailure(origin userSessionOrigin, sid, stage str
 func (h *UserHost) clearSessionFailure(origin userSessionOrigin) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	if h.closed || !origin.currentLocked(h) {
 		return
 	}
 	if _, observed := h.sessionObservations[origin.session]; observed {
 		h.sessionObservations[origin.session] = userSessionObservation{}
 	}
+}
+
+// acceptNoUser records that nobody is signed in to the session. A sign-in the
+// host knew there has ended, though no notification said so; the next pass stops
+// what it held.
+func (h *UserHost) acceptNoUser(origin userSessionOrigin) {
+	h.mu.Lock()
+	if !h.closed && h.sessionRequests[origin.session] == origin.request {
+		h.endSignInLocked(origin.session)
+	}
+	h.mu.Unlock()
+	h.clearSessionFailure(origin)
 }
 
 // Caller holds h.mu. Detail truncation is explicit and deterministic; all

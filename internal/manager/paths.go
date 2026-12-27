@@ -9,6 +9,7 @@ import (
 	"github.com/PLN/winunitd/internal/journal"
 	"github.com/PLN/winunitd/internal/notify"
 	"github.com/PLN/winunitd/internal/pathwatch"
+	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/registry"
 	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/timers"
@@ -96,6 +97,9 @@ type Config struct {
 	// separate; one manager per SID already). Type=scm and
 	// Type=scheduled-task are rejected here.
 	UserScope bool
+	// Level is what a user manager that serves one level of an account reports
+	// about itself. Nil is a manager without a level.
+	Level *UserLevel
 	// SessionID returns the Windows session ID to store on journal lines
 	// (decimal string). Nil uses runtime.SIDSession(NotifySID) when
 	// UserScope. Tests inject a fake. Empty is allowed (linger without
@@ -130,6 +134,16 @@ type Config struct {
 	// pathwatch.OpenExistsWatch (Windows ReadDirectoryChangesW on the
 	// nearest existing ancestor; stub on Linux). A missing target is OK.
 	PathExistsOpen pathwatch.OpenFunc
+}
+
+// UserLevel describes a user manager that was started for one level of an
+// account. The service says everything but FullRights on the command line.
+type UserLevel struct {
+	Level        protocol.Level
+	InstanceID   string
+	Logon        string // protocol.LevelLogonS4U or protocol.LevelLogonSession
+	LogonSession *uint32
+	FullRights   bool // Administrators is enabled in the manager's own token
 }
 
 // DefaultBaseDir is C:\ProgramData\winunitd when ProgramData is set.

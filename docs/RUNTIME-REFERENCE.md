@@ -20,6 +20,11 @@ Install creates `C:\ProgramData\winunitd` (`units\`, `enabled\`, `journal\`, `ru
 
 On start (SCM or console) the daemon starts `builtin` `default.target`, which Wants=`timers.target`. Built-in targets: `default.target`, `timers.target`, `shutdown.target` (`network-online.target` is not shipped). A user manager also loads `graphical-session.target`.
 
+A manual install keeps Windows' default access list for the service. A standard user's
+program without a session then cannot ask for the service's status, and gets
+`ErrAvailabilityUnknown` instead of the reason why a [level](USER-LEVELS.md) is not
+there.
+
 SCM reports `Running` after the system manager and control listener are initialized.
 This means control is available; workload readiness is reported separately by unit
 status. Boot activation runs with control available, so a waiting notify unit does
@@ -60,10 +65,11 @@ published 0.2.1-beta default.
 
 Versioned JSON-RPC on `\\.\pipe\winunitd\control` (LocalSystem and Administrators). Production `Peer` comes from the named-pipe client token. Pipes use `PIPE_REJECT_REMOTE_CLIENTS` and first-instance-only; `winctl` verifies the server process owner after connect and refuses a squat.
 
-`winctl --user …` and `winctl <command> --user` both use `\\.\pipe\winunitd\user\<SID>\control`. Bare `winctl` stays on the system pipe. Linger admin verbs do not use `--user`.
+`winctl --user …` and `winctl <command> --user` both use `\\.\pipe\winunitd\user\<SID>\control`. With `--level=<level>` they use `\\.\pipe\winunitd\user\<SID>\<level>\control`, the manager of that [level](USER-LEVELS.md). Bare `winctl` stays on the system pipe. `levels` and the linger verbs do not use `--user`.
 
 Go programs can use the `github.com/PLN/winunitd/client` package instead of
-`winctl`. Its `Dial`, `DialUser` and `DialCurrentUser` apply the same
+`winctl`. Its `Dial`, `DialUser`, `DialCurrentUser`, `DialUserLevel` and
+`DialCurrentUserLevel` apply the same
 server-identity check before sending a request, and its types are the
 protocol's. A SYSTEM or administrator caller can dial any user's manager.
 `Capabilities` followed by `Supports` tells whether a manager serves a method.
@@ -72,7 +78,7 @@ until 1.0.
 
 ### `winctl` commands
 
-`start`, `stop`, `restart`, `status`, `operation`, `cancel`, `snapshot`, `migrate`, `enable`, `disable`, `list-units`, `list-timers`, `logs`, `daemon-reload`, `enable-linger`, `disable-linger`, `verify`, `capabilities`, `unit-of-process`.
+`start`, `stop`, `restart`, `status`, `operation`, `cancel`, `snapshot`, `migrate`, `enable`, `disable`, `list-units`, `list-timers`, `logs`, `daemon-reload`, `enable-linger`, `disable-linger`, `levels`, `verify`, `capabilities`, `unit-of-process`.
 
 ### Which unit a process belongs to
 
@@ -134,8 +140,8 @@ seen it:
 The protocol has them as `startedAt`, `restarts`, `lastExitAt`, `lastExitCode` and
 `lastExitReason`. They start empty with each manager; the [unit's
 log](#history-of-a-unit) keeps the history. Machine status also names sessions
-whose user manager could not be started, and why `user-admission.json` could not be
-loaded.
+whose user manager could not be started, and why `user-admission.json` or
+`user-levels.json` could not be loaded.
 
 Start/stop/restart replies and admitted failures include `OperationID`; unit
 status exposes `LastOperationID`. Use `winctl operation ID` to query that
@@ -158,11 +164,12 @@ fields:
 | `commit`, `modified` | Source revision embedded at build time, and whether the tree had local changes; both are omitted for a binary built without version-control data |
 | `go`, `platform` | Compiler and `GOOS/GOARCH` |
 | `scope` | `system` or `user`: the endpoint that answered |
+| `level` | The [level](USER-LEVELS.md) of a user manager; absent on the system endpoint |
 | `protocol` | Control protocol name, version and the methods this endpoint implements |
 | `formatVersions` | Accepted `[Unit] FormatVersion=` values |
 | `features` | Contract names that this endpoint enforces |
 | `jobLimits` | Directives applied to the Job Object of a managed process service. `IoPriority` is a process setting on the main process and is not listed |
-| `userManagerModes` | User-manager token modes that the system endpoint launches, as reported by status `mode`; empty on user endpoints |
+| `userManagerModes` | User-manager token modes that the system endpoint launches: `interactive` for the level `session`, `interactive-admin` for `session-admin`, and `headless-s4u` or, on a borrowed sign-in, `headless-session` for `background`. Status shows them as `mode` in `userInstances`, which has no `session-admin` managers. Empty on user endpoints |
 | `experimentalUserManagerModes` | Implemented user-manager modes outside supported release claims, currently `headless-store-uri` (the optional credential-store fallback); empty on user endpoints |
 | `directives` | Recognized directive names per section |
 
@@ -174,10 +181,12 @@ fields:
 | `linger-s4u` | System endpoint only: lingering users get a headless user manager through an S4U logon |
 | `unit-user-s4u` | System endpoint only: `User=` in a system unit runs its processes as that account through an S4U logon ([accounts](UNIT-REFERENCE.md#accounts)) |
 | `unit-user-session` | System endpoint only: `UserLogon=session-or-s4u` starts a `User=` unit with a copy of its account's signed-in session token when there is one, S4U otherwise, and ends the invocation when that session signs out ([session logon](UNIT-REFERENCE.md#session-logon)) |
+| `user-levels` | The service and the user managers it starts know the [levels](USER-LEVELS.md) `background`, `session` and `session-admin` |
 
 A name is listed only when the answering endpoint enforces that contract. On
-Windows the system endpoint lists all six and user endpoints omit
-`linger-s4u`, `unit-user-s4u` and `unit-user-session`. Builds for other systems are test stand-ins with stub launchers
+Windows the system endpoint lists all seven and user endpoints omit
+`linger-s4u`, `unit-user-s4u` and `unit-user-session`. A user manager started by hand
+without `--level` omits `user-levels` too. Builds for other systems are test stand-ins with stub launchers
 and list only `restart-backoff`, with empty `jobLimits` and mode lists. A name
 is never reused for different behavior; a new contract gets a new name. The
 result describes the build, not qualification: the limits recorded in
@@ -363,7 +372,7 @@ Internal scheduler (not Task Scheduler). `OnBootSec` is since machine boot and r
 
 ## Journal and logs
 
-stdout/stderr are stored under `<base-dir>\journal\<encoded-unit>.log` (system: `C:\ProgramData\winunitd\journal\`; user: `%LOCALAPPDATA%\winunitd\journal\`). Current file capped at 10 MiB with 3 rotated generations (`.log.1` … `.log.3`). Filenames percent-encode Windows-forbidden characters. The writer timer-flushes; `Sync` runs on unit exit, daemon shutdown, and rotate — not per line.
+stdout/stderr are stored under `<base-dir>\journal\<encoded-unit>.log` (system: `C:\ProgramData\winunitd\journal\`; user: `journal\` beside the units of the [level](USER-LEVELS.md#where-the-units-are)). Current file capped at 10 MiB with 3 rotated generations (`.log.1` … `.log.3`). Filenames percent-encode Windows-forbidden characters. The writer timer-flushes; `Sync` runs on unit exit, daemon shutdown, and rotate — not per line.
 
 A stop waits for the last output of the unit: at most 2 seconds, and at most half
 of what is left of the stop's limit. The end of the output normally comes at once;
@@ -411,11 +420,16 @@ then repeat.
 
 ## User managers and linger
 
-Interactive user managers require admission. The default admits only administrator-enabled users in `<base-dir>\user-admission.json`; a missing file admits none. Administrators may instead select `unit-files` mode to delegate admission to user unit-file presence. Explicit per-SID disable overrides delegation. See [configuration and qualification limits](USER-ADMISSION.md).
+A user can have a manager at each of three levels: `background`, `session` and
+`session-admin`. [Levels of a user's units](USER-LEVELS.md) tells what they are, how an
+administrator allows them, and where their units are. This section describes how the
+managers run.
 
-For an admitted interactive user the system manager launches `winunitd --user-manager <SID>` (same binary, not an extra SCM service) using `WTSQueryUserToken`. One manager per SID. System `list-units` does not show user units. Policy and existing sessions are reconciled every ten seconds; explicit changes also invalidate pending admission results.
+The level `session` requires admission. The default admits only administrator-enabled users in `<base-dir>\user-admission.json`; a missing file admits none. Administrators may instead select `unit-files` mode to delegate admission to user unit-file presence. Explicit per-SID disable overrides delegation. See [configuration and qualification limits](USER-ADMISSION.md).
 
-User units load from `%LOCALAPPDATA%\winunitd\units\`. User processes get a deterministic environment (`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `TEMP`, `TMP`, `USERNAME`, `USERDOMAIN`).
+For an admitted interactive user the system manager launches `winunitd --user-manager <SID>` (same binary, not an extra SCM service) using `WTSQueryUserToken`. The level `session-admin` starts in the same way, with the full token of the same sign-in. There is one manager per user and level. System `list-units` does not show user units. Policy and existing sessions are reconciled every ten seconds; explicit changes also invalidate pending admission results.
+
+Units load from the unit directory of the level, `%LOCALAPPDATA%\winunitd\units\` for `session`. User processes get a deterministic environment (`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `TEMP`, `TMP`, `USERNAME`, `USERDOMAIN`).
 
 The system manager's native user launch obtains its default environment from the
 target token, excluding the broker process environment. AppData paths use Windows
@@ -432,22 +446,23 @@ boot work.
 
 Each user manager watches WTS for its SID and starts builtin `graphical-session.target` while that SID has a suitable interactive session (Inactive when none, including linger-without-session). `RequiresInteractiveSession=yes` skips that unit when no suitable interactive session exists (SessionMode is not implemented).
 
-Administrators can `winctl enable-linger <user>` on the system pipe (not `--user`). Linger state is a tiny record at `<base-dir>\linger\<SID>` (not an NTFS symlink). At boot, lingering user managers start with no session. Last logoff does not stop a lingering manager; `disable-linger` stops it if no admitted session remains. Non-admin enable-linger fails closed.
+Administrators can `winctl enable-linger <user>` on the system pipe (not `--user`). Linger state is a tiny record at `<base-dir>\linger\<SID>` (not an NTFS symlink). At boot, lingering user managers start with no session. They have the level `background`. A sign-out does not stop one that runs on its own S4U logon; `disable-linger` stops it. Non-admin enable-linger fails closed.
 
 A user manager is [asked to stop](OPERATIONS.md#how-a-user-manager-stops) before it is terminated, so `ExecStop=` of user units runs, except at a sign-out: there Windows ends the session's processes first.
 
-If linger is enabled while the user's interactive manager runs, that manager
-keeps running until sign-out. Then a headless manager replaces it and starts the
-user's enabled units again, within seconds in the R4 runs. From then on the
-headless manager stays: later sign-ins and sign-outs neither replace it nor
-start a second one. Units started by hand and not enabled are not restarted.
+Linger grants `background` and nothing else. Enabling it while the user's `session`
+manager runs starts a second manager beside it, with units of its own; before 0.7.0
+the one replaced the other at the sign-out. Later sign-ins and sign-outs do not
+replace a `background` manager that runs on S4U.
 
 A headless manager runs with an S4U token. Its units have no Windows
 credentials for other machines, so a share needs credentials the unit supplies
 itself, and DPAPI, Credential Manager and EFS are not available to them
 ([credential limits](R4-EVIDENCE.md#headless-linger-and-credential-limits)).
 A domain account's manager starts once a domain controller answers; the broker
-retries. While linger holds a roaming profile, that profile stops roaming on
+retries. If the user is signed in while none answers, the manager
+[runs on that sign-in](USER-LEVELS.md#what-differs-between-the-levels) until the
+sign-out. While linger holds a roaming profile, that profile stops roaming on
 this machine.
 
 S4U uses a trusted LSA connection (`LsaRegisterLogonProcess`; LocalSystem has `SeTcbPrivilege`). An optional named CredMan/LSA URI on the linger record is used only if present and S4U is insufficient for outbound network creds. That fallback calls `LogonUserW` with `LOGON32_LOGON_BATCH` (never a password in a unit file, env, or path). The daemon logs which path produced the token (`s4u` vs `store-uri`).
@@ -459,33 +474,35 @@ user signing in, through the user's own manager. The [Go client](#control-api)
 offers the same calls as `winctl`.
 
 1. `winctl enable-linger EXAMPLE\alice` on the system pipe. The reply names
-   the user's SID. The system manager starts a headless manager for that user
+   the user's SID. The system manager starts a `background` manager for that user
    now and at every boot. Linger is a separate grant; it does not need an entry
    in `user-admission.json`.
-2. Wait for that manager: retry `winctl --user=EXAMPLE\alice status` (or
-   `client.DialUser` with the SID) until it answers, with a deadline. While it
-   does not, `winctl status` on the system pipe shows the user's recovery state
-   and next attempt.
-3. `UnitDirectory` in that status is where the manager reads its unit files,
-   resolved through the user's known folders. Write the unit file there
-   completely before reloading: write it under a name the manager ignores, such
-   as `worker.service.tmp`, then rename it. The user must be able to read it,
-   which the profile's inherited permissions provide; the owner may be SYSTEM
-   or Administrators.
-4. `winctl --user=EXAMPLE\alice daemon-reload`, then `enable` and `start`.
+2. Wait for that manager: retry
+   `winctl --user=EXAMPLE\alice --level=background status` (or
+   `client.DialUserLevel` with the SID) until it answers, with a deadline. While it
+   does not, `winctl levels EXAMPLE\alice` shows the reason and the next attempt.
+3. `UnitDirectory` in that status is where the manager reads its unit files. Do
+   not compose the path: it is under `C:\ProgramData` for this level. Write the
+   unit file in that directory completely before reloading: write it under a name
+   the manager ignores, such as `worker.service.tmp`, then rename it. A file that is
+   created there gets the right permissions; one that is moved in from elsewhere
+   does not.
+4. `winctl --user=EXAMPLE\alice --level=background daemon-reload`, then `enable`
+   and `start`.
    Reload accepts all of the user's unit files or keeps the previous set, so
    check its errors. Only enabled units, wanted by `default.target`, start at
    boot. Units with `RequiresInteractiveSession=yes` skip starting while the
    user has no suitable interactive session.
 
-`winctl --user=EXAMPLE\alice unit-of-process PID` attributes a process to one
-of that user's units. The whole procedure, a cold boot without a sign-in and
-the removal were [checked natively](R4-EVIDENCE.md#units-placed-by-system-in-a-lingering-users-manager).
+`winctl --user=EXAMPLE\alice --level=background unit-of-process PID` attributes a
+process to one of the units of that manager. The whole procedure, a cold boot
+without a sign-in and the removal were checked natively before there were levels
+([evidence](R4-EVIDENCE.md#units-placed-by-system-in-a-lingering-users-manager)).
 
 To remove a unit: `stop`, `disable`, delete the file, `daemon-reload`. Deleting
 the file alone leaves a running unit running. `disable-linger` revokes the
-grant for the whole user, so revoke it only when nothing else needs that
-user's manager.
+grant for the whole level, so revoke it only when nothing else needs that
+user's `background` manager.
 
 ## Unverified
 

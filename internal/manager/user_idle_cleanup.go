@@ -3,13 +3,18 @@ package manager
 import (
 	"context"
 	"time"
+
+	"github.com/PLN/winunitd/internal/protocol"
 )
 
 const userIdleCleanupWorkers = 4
 
+// maxUserManagers is an account's manager for every level.
+const maxUserManagers = 3 * maxTrackedUserAccounts
+
 // Pruning at admission leaves at most the tracked-owner limit plus one entry
 // per active worker finishing after another cleanup removed that owner.
-const maxUserIdleRequests = maxTrackedUserManagers + userIdleCleanupWorkers
+const maxUserIdleRequests = maxUserManagers + userIdleCleanupWorkers
 
 type userIdleRequest struct {
 	revision uint64
@@ -22,37 +27,50 @@ type userIdleDispatch struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	wake    chan struct{}
-	pending map[string]*userIdleRequest // guarded by h.mu; only retained SIDs
+	pending map[userKey]*userIdleRequest // guarded by h.mu; only retained managers
 	active  int
 }
 
 // The notification listener records logoff before requesting cleanup. One
-// retained dispatcher owns a bounded worker group; busy SID gates consume no
-// workers, and repeated notifications coalesce into the existing SID entry.
-func (h *UserHost) queueIdleCleanup(sid string) {
+// retained dispatcher owns a bounded worker group; busy gates consume no
+// workers, and repeated notifications coalesce into the manager's entry.
+func (h *UserHost) queueIdleCleanup(key userKey) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || sid == "" || h.bySID[sid] == nil {
+	h.queueIdleCleanupLocked(key)
+}
+
+// queueAccountCleanup is queueIdleCleanup for each manager of an account.
+func (h *UserHost) queueAccountCleanup(sid string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, level := range protocol.Levels {
+		h.queueIdleCleanupLocked(userKey{sid, level})
+	}
+}
+
+func (h *UserHost) queueIdleCleanupLocked(key userKey) {
+	if h.closed || h.managers[key] == nil {
 		return
 	}
 	d := h.idleDispatch
 	if d == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		d = &userIdleDispatch{ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), pending: make(map[string]*userIdleRequest)}
+		d = &userIdleDispatch{ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), pending: make(map[userKey]*userIdleRequest)}
 		h.idleDispatch = d
 		go h.runIdleCleanup(d)
 	}
-	r := d.pending[sid]
+	r := d.pending[key]
 	if r == nil {
-		if len(d.pending) >= maxTrackedUserManagers {
-			for queuedSID, pending := range d.pending {
-				if !pending.active && h.bySID[queuedSID] == nil {
-					delete(d.pending, queuedSID)
+		if len(d.pending) >= maxUserManagers {
+			for queued, pending := range d.pending {
+				if !pending.active && h.managers[queued] == nil {
+					delete(d.pending, queued)
 				}
 			}
 		}
 		r = &userIdleRequest{}
-		d.pending[sid] = r
+		d.pending[key] = r
 	}
 	r.revision++
 	select {
@@ -61,32 +79,32 @@ func (h *UserHost) queueIdleCleanup(sid string) {
 	}
 }
 
-// stopIdleUser stops sid's manager for a periodic pass if nothing holds that
-// user any more. A start in progress, or a stop that takes longer than a moment,
+// stopIdleUser stops a manager for a periodic pass if nothing holds it any
+// more. A start in progress, or a stop that takes longer than a moment,
 // is left to the idle cleanup: one user must not hold up the pass. While the
 // user of a session is still being looked up, that may be this one with another
-// session; then only a failed cleanup is retried.
-func (h *UserHost) stopIdleUser(sid string) {
+// session; then only a failed cleanup of a manager in a session is retried.
+func (h *UserHost) stopIdleUser(key userKey) {
 	h.mu.Lock()
-	inst := h.bySID[sid]
-	undecided := h.sessionUserUnknownLocked() && inst != nil && !inst.uncertain
+	inst := h.managers[key]
+	undecided := key.level != protocol.LevelBackground && h.sessionUserUnknownLocked() && inst != nil && !inst.uncertain
 	h.mu.Unlock()
 	if undecided {
 		return
 	}
 	ctx, cancel := context.WithTimeout(h.life, time.Second)
 	defer cancel()
-	unlock, free := h.ops.tryLock(sid)
+	unlock, free := h.ops.tryLock(key.String())
 	if !free {
-		h.queueIdleCleanup(sid)
+		h.queueIdleCleanup(key)
 		return
 	}
-	err := h.stopUserLocked(ctx, sid, true)
+	err := h.stopUserLocked(ctx, key, true)
 	unlock()
 	if ctx.Err() != nil {
-		h.queueIdleCleanup(sid)
+		h.queueIdleCleanup(key)
 	} else if err != nil {
-		h.cfg.Logf("reconcile user manager %s: %v", sid, err)
+		h.cfg.Logf("reconcile user manager %s: %v", key, err)
 	}
 }
 
@@ -104,22 +122,22 @@ func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 			h.mu.Unlock()
 			return
 		}
-		var candidates []string
+		var candidates []userKey
 		if !h.closed && d.active < userIdleCleanupWorkers {
-			for sid, r := range d.pending {
+			for key, r := range d.pending {
 				if !r.active && !time.Now().Before(r.due) {
-					candidates = append(candidates, sid)
+					candidates = append(candidates, key)
 				}
 			}
 		}
 		h.mu.Unlock()
-		for _, sid := range candidates {
-			unlock, ok := h.ops.tryLock(sid)
+		for _, key := range candidates {
+			unlock, ok := h.ops.tryLock(key.String())
 			if !ok {
 				continue
 			}
 			h.mu.Lock()
-			r := d.pending[sid]
+			r := d.pending[key]
 			if h.closed || d.active == userIdleCleanupWorkers || r == nil || r.active {
 				h.mu.Unlock()
 				unlock()
@@ -129,19 +147,19 @@ func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 			revision := r.revision
 			d.active++
 			h.mu.Unlock()
-			go func(sid string, r *userIdleRequest, revision uint64, unlock func()) {
-				// The stop remains owned by stopSet and bySID, with its whole
+			go func(key userKey, r *userIdleRequest, revision uint64, unlock func()) {
+				// The stop remains owned by stopSet and managers, with its whole
 				// limit, if this worker's wait expires. Independent users then
 				// get capacity.
 				ctx, cancel := context.WithTimeout(d.ctx, time.Second)
-				err := h.stopUserLocked(ctx, sid, true)
+				err := h.stopUserLocked(ctx, key, true)
 				cancel()
 				unlock()
 				h.mu.Lock()
 				d.active--
 				r.active = false
-				if (err == nil && r.revision == revision) || h.bySID[sid] == nil {
-					delete(d.pending, sid)
+				if (err == nil && r.revision == revision) || h.managers[key] == nil {
+					delete(d.pending, key)
 				} else {
 					r.due = time.Now().Add(time.Second)
 				}
@@ -150,7 +168,7 @@ func (h *UserHost) runIdleCleanup(d *userIdleDispatch) {
 				case d.wake <- struct{}{}:
 				default:
 				}
-			}(sid, r, revision, unlock)
+			}(key, r, revision, unlock)
 		}
 		select {
 		case <-d.wake:

@@ -19,8 +19,8 @@ func (h *UserHost) refreshLingerRecords() ([]runtime.LingerRecord, error) {
 	}
 	records, scanErr := read()
 	accepted := make(map[string]runtime.LingerRecord)
-	if len(records) > maxTrackedUserManagers {
-		scanErr = fmt.Errorf("linger record limit %d exceeded", maxTrackedUserManagers)
+	if len(records) > maxTrackedUserAccounts {
+		scanErr = fmt.Errorf("linger record limit %d exceeded", maxTrackedUserAccounts)
 		records = nil
 	}
 	valid := make([]runtime.LingerRecord, 0, len(records))
@@ -45,7 +45,7 @@ func (h *UserHost) refreshLingerRecords() ([]runtime.LingerRecord, error) {
 	removed := h.acceptLingerSnapshot(accepted, scanError)
 	h.lingerIO.Unlock()
 	for _, sid := range removed {
-		h.queueIdleCleanup(sid)
+		h.queueIdleCleanup(userKey{sid, protocol.LevelBackground})
 	}
 	return valid, scanErr
 }

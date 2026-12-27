@@ -25,7 +25,7 @@ func (h *UserHost) stopContext(parent context.Context) (context.Context, context
 // ended, cannot be asked, or comes from a launch that failed or is no longer
 // wanted, so that none of its units runs yet. All managers asked during a
 // shutdown share one moment.
-func (h *UserHost) askUserManager(sid string, inst *userInstance) time.Time {
+func (h *UserHost) askUserManager(inst *userInstance) time.Time {
 	h.mu.Lock()
 	proc, by := inst.proc, inst.stopBy
 	if inst.stopAsked || proc == nil || inst.startedAt.IsZero() {
@@ -54,7 +54,7 @@ func (h *UserHost) askUserManager(sid string, inst *userInstance) time.Time {
 		inst.stopBy = time.Time{}
 		h.mu.Unlock()
 		if !errors.Is(err, runtime.ErrNoStopRequest) {
-			h.reportStop(fmt.Sprintf("user manager %s could not be asked to stop: %v; terminated", sid, err))
+			h.reportStop(fmt.Sprintf("user manager %s could not be asked to stop: %v; terminated", inst.key, err))
 		}
 		return time.Time{}
 	}
@@ -64,15 +64,15 @@ func (h *UserHost) askUserManager(sid string, inst *userInstance) time.Time {
 // endUserManager is the one worker that stops a manager: it asks, waits, and
 // terminates what is left. The final Kill also follows a clean exit. It ends
 // remaining children, confirms the exit and releases what the launch holds.
-func (h *UserHost) endUserManager(sid string, inst *userInstance, proc runtime.UserManagerProc) error {
+func (h *UserHost) endUserManager(inst *userInstance, proc runtime.UserManagerProc) error {
 	late := ""
-	if by := h.askUserManager(sid, inst); !by.IsZero() {
+	if by := h.askUserManager(inst); !by.IsZero() {
 		ctx, cancel := context.WithDeadline(context.Background(), by)
 		err := proc.Wait(ctx)
 		if proc.Alive() {
-			late = fmt.Sprintf("user manager %s did not stop within %s", sid, h.cfg.StopLimit)
+			late = fmt.Sprintf("user manager %s did not stop within %s", inst.key, h.cfg.StopLimit)
 			if ctx.Err() == nil {
-				late = fmt.Sprintf("waiting for user manager %s to stop failed: %v", sid, err)
+				late = fmt.Sprintf("waiting for user manager %s to stop failed: %v", inst.key, err)
 			}
 		}
 		cancel()

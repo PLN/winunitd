@@ -20,13 +20,30 @@ const (
 // nativeSessionLogon is the production session logon. Only LocalSystem tests
 // replace its functions, restoring them afterwards; the service never does.
 var nativeSessionLogon = sessionLogonAPI{
-	sessions:   loggedOnSessions,
-	token:      querySessionToken,
-	userSID:    tokenUserSID,
-	filtered:   tokenFiltered,
-	linked:     linkedFullToken,
-	duplicate:  duplicateSessionToken,
-	setSession: moveTokenToSessionZero,
+	sessions:       loggedOnSessions,
+	token:          querySessionToken,
+	userSID:        tokenUserSID,
+	filtered:       tokenFiltered,
+	linked:         linkedFullToken,
+	duplicate:      duplicateSessionToken,
+	setSession:     moveTokenToSessionZero,
+	administrators: tokenAdministrators,
+	info:           func(c io.Closer) (UserInfo, error) { return userInfoFromToken(handleOf(c)) },
+}
+
+// QueryFullUserToken returns the token for a manager with full rights in the
+// session where the account sid is signed in. The error is ErrNoFullRights
+// when the account has none there, and ErrNoSessionUser when nobody is signed
+// in. A non-nil token returned with an error must be closed too.
+func QueryFullUserToken(sessionID uint32, sid string) (*UserToken, error) {
+	return nativeSessionLogon.fullToken(sessionID, sid)
+}
+
+// BorrowSessionToken returns a copy, for session 0, of the full token of a session
+// where the account sid is signed in. What runs on it must end with that
+// sign-in. A non-nil token returned with an error must be closed too.
+func BorrowSessionToken(sid string) (*UserToken, error) {
+	return nativeSessionLogon.borrow(sid)
 }
 
 // SessionSignedIn reports whether the account sid is still signed in to
@@ -109,6 +126,22 @@ func tokenElevationType(tok windows.Token) (uint32, error) {
 func tokenFiltered(c io.Closer) (bool, error) {
 	v, err := tokenElevationType(handleOf(c))
 	return v == tokenElevationTypeLimited, err
+}
+
+// tokenAdministrators reports whether Administrators is enabled in a primary
+// token; in a filtered one it can only deny. Windows answers the question for
+// impersonation tokens only, so it is asked of a copy.
+func tokenAdministrators(c io.Closer) (bool, error) {
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return false, err
+	}
+	var imp windows.Token
+	if err := windows.DuplicateTokenEx(handleOf(c), windows.TOKEN_QUERY, nil, windows.SecurityIdentification, windows.TokenImpersonation, &imp); err != nil {
+		return false, fmt.Errorf("DuplicateTokenEx: %w", err)
+	}
+	member, err := imp.IsMember(admins)
+	return member, errors.Join(err, imp.Close())
 }
 
 // linkedFullToken returns the full token of a filtered administrator. With

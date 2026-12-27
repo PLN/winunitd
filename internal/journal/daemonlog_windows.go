@@ -3,6 +3,7 @@
 package journal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -42,8 +43,35 @@ func finalPath(f *os.File) (string, error) {
 	if f == nil {
 		return "", fmt.Errorf("daemon log file required")
 	}
+	return handlePath(windows.Handle(f.Fd()))
+}
+
+// finalRoot is the final path of the data root, asked of the directory itself:
+// the account of a user manager may not be allowed to read the ones above it.
+func finalRoot(root string) (string, error) {
+	p, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return "", fmt.Errorf("open the data root: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return "", err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", errors.New("the data root is a reparse point")
+	}
+	return handlePath(h)
+}
+
+func handlePath(h windows.Handle) (string, error) {
 	buf := make([]uint16, 32768)
-	n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), 0)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
 	if err != nil {
 		return "", err
 	}
@@ -78,6 +106,38 @@ func daemonPathSDDL(sid *windows.SID) string {
 	return machine + "(A;;FA;;;" + sid.String() + ")"
 }
 
+// protectedPathSDDL is the descriptor in the data directory of a manager with
+// full rights (see ProtectFiles): owned by Administrators, no entry for the
+// account, and the high label that keeps limited processes from changing it.
+// A directory passes it on to what is created in it.
+func protectedPathSDDL(directory bool) string {
+	inherit := ""
+	if directory {
+		inherit = "OICI"
+	}
+	return "O:BAD:P(A;" + inherit + ";FA;;;SY)(A;" + inherit + ";FA;;;BA)S:(ML;" + inherit + ";NW;;;HI)"
+}
+
+// setPathSecurity writes the access list of sd, and its label if it has one,
+// through set, which is SetSecurityInfo or SetNamedSecurityInfo on the object.
+func setPathSecurity(sd *windows.SECURITY_DESCRIPTOR, set func(info windows.SECURITY_INFORMATION, dacl, label *windows.ACL) error) error {
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	label, _, err := sd.SACL()
+	switch {
+	case errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND):
+		label = nil
+	case err != nil:
+		return err
+	default:
+		info |= windows.LABEL_SECURITY_INFORMATION
+	}
+	return set(info, dacl, label)
+}
+
 // daemonPathOwnerAllowed rejects objects that another untrusted principal could
 // still rewrite through the owner's implicit WRITE_DAC, even after protection.
 func daemonPathOwnerAllowed(owner, processUser *windows.SID) bool {
@@ -86,8 +146,9 @@ func daemonPathOwnerAllowed(owner, processUser *windows.SID) bool {
 }
 
 // The directory argument is needed by the Unix implementations to select mode
-// 0700 or 0600. Windows grants the same full-control mask to files and directories.
-func protectDaemonPath(path string, _ bool) error {
+// 0700 or 0600. Windows grants the same full-control mask to files and
+// directories; only a protected directory passes its descriptor on.
+func protectDaemonPath(path string, directory bool) error {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return fmt.Errorf("daemon log process identity: %w", err)
@@ -103,21 +164,15 @@ func protectDaemonPath(path string, _ bool) error {
 	if !daemonPathOwnerAllowed(owner, user.User.Sid) {
 		return fmt.Errorf("daemon log has unexpected owner")
 	}
-	sd, err := windows.SecurityDescriptorFromString(daemonPathSDDL(user.User.Sid))
+	sddl := daemonPathSDDL(user.User.Sid)
+	if protectedFiles.Load() {
+		sddl = protectedPathSDDL(directory)
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	)
+	return setPathSecurity(sd, func(info windows.SECURITY_INFORMATION, dacl, label *windows.ACL) error {
+		return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, dacl, label)
+	})
 }

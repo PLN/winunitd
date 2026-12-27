@@ -162,9 +162,11 @@ is the Windows-visible lifecycle and startup channel.
 
 The log file is `<base-dir>\daemon\daemon.log`, a direct child of the manager
 data root. Open rejects a symlink or reparse point on that chain and refuses a
-file whose resolved path leaves the root. On Windows the directory and file
-DACL grant access to SYSTEM and Administrators only. On other systems the
-directory is mode 0700 and the file is mode 0600.
+file whose resolved path leaves the root. On Windows only SYSTEM and Administrators
+have access to the log of the system manager, and to that of a user manager that
+[only they may control](USER-LEVELS.md#use-a-level). The log of any other user
+manager also admits its user. On other systems the directory is mode 0700 and the
+file is mode 0600.
 
 Records are one JSON object per line, version 1, with a closed set of event
 codes (`lifecycle.rejected`, `lifecycle.start-limit`, `daemon.open`,
@@ -368,7 +370,7 @@ history remains available through `operation ID`. A snapshot exceeding 1024 unit
 128 active operations or 512 KiB fails explicitly; it never truncates the
 ownership/operation view into apparent success. Use individual status/operation
 queries above those bounds. User-host input additionally allows at most 128
-instance/linger records, 4096 entries in each accepted-session, pending-request
+users with a manager, 128 linger records, 4096 entries in each accepted-session, pending-request
 and observed-session map, and eight native-work slots. All user-host text is
 included in the same 512 KiB response allowance.
 Snapshot captures do not retain additional history in the manager.
@@ -382,11 +384,9 @@ remains tracked through shutdown even before its SID is known. Shared store I/O
 is still serialized; a reserved slot cannot interrupt a blocked filesystem or
 account lookup call. Existing per-instance cleanup ownership remains separate.
 
-Idle user cleanup has four workers and at most 132 queued SID entries: 128
-tracked managers plus four active completions whose owner may already have been
-removed. New queue entries discard obsolete, inactive requests before consuming
-that bound. Active requests retain their identity/revision until completion;
-repeated logoffs coalesce and never consume another worker for the same SID.
+The cleanup of user managers that are no longer wanted has four workers and a queue
+with one entry per manager, that is per user and level. Repeated sign-outs do not add
+entries.
 
 Accepted stop and restart invalidate pending activation and suppress recovery for
 their complete captured stop scope before dispatching ordered teardown workers.
@@ -638,7 +638,8 @@ recorded for later. Status, stop, disable, `disable-linger`, reload, verify,
 and maintenance stay available. Restart the manager after restoring a compatible
 build or changing the floor. The hold covers the system manager and the user
 managers it brokers; a user manager started directly with
-`winunitd --user-manager` is outside the floor's scope. A floor raise is
+`winunitd --user-manager` is outside the floor's scope. `winctl levels` cannot tell the
+state of a level during a hold. A floor raise is
 written only while the system manager is stopped; see
 [enforcement](INSTALLATION.md#enforcement).
 
@@ -646,24 +647,27 @@ written only while the system manager is stopped; see
 
 The system manager asks a user manager to stop, and terminates it only when that
 takes too long. This applies to a stop of the service, a Windows shutdown,
-`winctl maintenance`, the last sign-out, `disable-linger` and a withdrawn
-admission. The user's units then stop as they do under the system manager:
+`winctl maintenance`, a sign-out, `disable-linger` and a withdrawn grant of a
+[level](USER-LEVELS.md). The user's units then stop as they do under the system manager:
 `ExecStop=` runs, and their logs are completed.
 
 A user manager has 30 seconds, of which 25 are for its units. What is left after
 that is terminated. A shutdown and `winctl maintenance` ask all user managers at
 once, beside the stop of the system units, so together they take no longer than
-one. Until a manager has ended, `winctl status` shows its user as `cleanup`.
+one. Until a manager has ended, `winctl levels` shows its level as `stopping`.
 
 - **A forced end is recorded** as `daemon.stop-failed` and event 1005: `user manager
-  <SID> did not stop within 30s; terminated`. It does not make a stop of the
+  <SID> (<level>) did not stop within 30s; terminated`. It does not make a stop of the
   service or `winctl maintenance` fail. A process that cannot be confirmed to have
   ended does.
-- **At a sign-out** Windows ends the processes of the session itself. In lab runs the
+- **At a sign-out** Windows ends the processes of the session itself, those of the
+  levels `session` and `session-admin`. In lab runs the
   user manager was gone before it could be asked, so do not count on `ExecStop=`
   there. The same goes for a signed-in user during a Windows shutdown, because Windows
   signs users out first; a stop of the service or `winctl maintenance` before the
-  restart does run it.
+  restart does run it. A `background` manager is not in the session. A sign-out stops
+  it only when it [runs on that sign-in](#headless-user-managers), and then in the
+  normal way, with `ExecStop=`.
 - **A sign-in while the previous manager stops** gets its own manager within about
   ten seconds after that.
 - **`winctl disable-linger`** answers once the manager has stopped, which can take
@@ -678,7 +682,8 @@ earlier terminate them.
 
 ## Headless user managers
 
-Lingering users run in session zero. Their profile lifetime belongs
+This section is about the [level](USER-LEVELS.md) `background`: the manager of a
+lingering user. It runs in session zero. The profile lifetime belongs
 to Windows through CreateProcessWithTokenW(LOGON_WITH_PROFILE), so abrupt broker
 death does not leave a manually loaded profile reference. The manager obtains its
 environment from that profile and selects the profile working directory after
@@ -699,8 +704,11 @@ after `disable-linger` until the next reboot.
 Domain accounts behave the same, measured on a lab domain
 ([R4 evidence](R4-EVIDENCE.md#domain-accounts-and-roaming-profiles)). Their
 headless logon needs a domain controller. If none is reachable, for example at
-boot on a machine away from the network, `winctl status` shows the user waiting
-with the S4U error, and the broker retries until a domain controller answers.
+boot on a machine away from the network, `winctl levels` shows `background` waiting
+with the S4U error, and the broker retries until a domain controller answers. If
+the user is signed in meanwhile, the manager starts on a copy of that sign-in, with
+the account's full rights and still in session zero. At the sign-out it is stopped,
+with `ExecStop=`, and S4U is tried again.
 A share in the domain also needs credentials the service supplies itself.
 A `User=` system unit of a domain account has the same dependency unless it
 sets `UserLogon=session-or-s4u`, which starts it with the token of the
@@ -717,9 +725,9 @@ because it roams as one file. Keep linger to users without roaming profiles or
 to machines they use alone. Microsoft Entra (cloud) accounts are not tested
 and are outside supported claims.
 
-If linger is enabled while an interactive manager runs, signing out ends that
-manager and its services with the session. The broker then starts a headless
-manager, which starts the enabled services again.
+A lingering user who is also admitted has two managers while signed in, `background`
+and `session`, each with units of its own. Enabling linger starts the first beside the
+second. A sign-out ends the second, and the first only while it runs on that sign-in.
 
 A separate SYSTEM process, `winunitd-helper.exe`, holds a private
 window station and desktop restricted to SYSTEM and the target SID. It is an
@@ -729,20 +737,21 @@ The helper's internal command-line mode is not an operator startup interface.
 Existing station names are rejected instead of reusing their permissions.
 
 Lingering users start independently of each other, up to four at a time. A logon
-that hangs, for example without a domain controller, holds up nobody else. A user
-who lingers and is signed in as well gets the token of the session when both are
-there as the service starts.
+that hangs, for example without a domain controller, holds up nobody else.
 
 Headless launch requires a session-zero SYSTEM broker in its verified root job.
 The suspended user process must inherit that job and join its dedicated job
 before resuming. Interactive managers continue to use WTS tokens and Windows'
 interactive profile ownership.
 
-System status includes `userInstances`: the user-host's last accepted per-SID
-state, selected launch mode (`interactive`, `headless-s4u`, or experimental
-`headless-store-uri`), selected session ID, manager PID, and current interactive
-session count. These copied decisions are updated by reconciliation; they are
-not a fresh kernel liveness query. PID/session observations do not authorize
+System status includes `userLevels`, the state of every
+[level](USER-LEVELS.md#state-files) of each user, and `userInstances` with at most one
+entry per user, for the manager that `winctl --user` without `--level` reaches: the
+user-host's last accepted state, launch mode, session ID, manager PID, and current
+interactive session count. The mode is `interactive` for `session`. For `background` it is
+`headless-s4u`, `headless-session` on a borrowed sign-in, whose session is then the
+session ID, or the experimental `headless-store-uri`. These copied decisions are
+updated by reconciliation; they are not a fresh kernel liveness query. PID/session observations do not authorize
 process termination. Recovery entries retain their retry/error diagnostics.
 
 Linger decisions and counts use the last validated record snapshot. Filesystem
@@ -750,16 +759,17 @@ scans and mutations are serialized outside the decision lock and remain tracked
 through shutdown. `lingerState` is `pending` before the initial scan, `ready`
 after a valid scan, or `degraded` with `lingerError` after a failed observation.
 Invalid or unreadable records lose cached authority; reconciliation requests
-cleanup unless an interactive session independently permits the manager.
+cleanup of the `background` manager. A `session` manager is not affected.
 Records are limited to 64 KiB each, 128 grants, and 4096 directory entries.
 An oversized directory is rejected as a whole. External edits take effect on
 the next reconciliation; successful control mutations update the snapshot before
-returning. A token obtained for a superseded grant cannot start a manager.
+returning. `enable-linger` and `disable-linger` are refused, with the reason, while the
+[list of the upgrade](USER-LEVELS.md#the-upgrade-to-070) cannot be made or read.
+A token obtained for a superseded grant cannot start a manager.
 
-A later logon or linger toggle does not replace a running manager's chosen mode.
-An explicit manager restart selects a fresh suitable token. An interactive
-manager may still report its original selected session after that session leaves;
-this is distinct from the current session count. Cleanup removes its record.
+A later logon does not replace a running `background` manager, also when that one
+runs on S4U and the logon would offer more. A new start selects a fresh suitable
+token.
 
 ## Timer delivery and clock domains
 

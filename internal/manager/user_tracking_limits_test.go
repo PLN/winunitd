@@ -27,22 +27,22 @@ func TestUserTrackingLimitRetainsFailedCleanup(t *testing.T) {
 		},
 	})
 	t.Cleanup(h.Close)
-	for i := uint32(1); i <= maxTrackedUserManagers; i++ {
+	for i := uint32(1); i <= maxTrackedUserAccounts; i++ {
 		h.Logon(i)
 	}
 	procs[0].fail.Store(true)
 	defer procs[0].fail.Store(false)
 	h.Logoff(1)
-	h.Logon(maxTrackedUserManagers + 1)
-	if starts.Load() != maxTrackedUserManagers || h.ManagerCount() != maxTrackedUserManagers {
+	h.Logon(maxTrackedUserAccounts + 1)
+	if starts.Load() != maxTrackedUserAccounts || h.ManagerCount() != maxTrackedUserAccounts {
 		t.Fatal("failed cleanup opened extra manager capacity")
 	}
 	procs[0].fail.Store(false)
-	if err := h.stopUser(context.Background(), "S-1-5-21-1-2-3-1001", true); err != nil {
+	if err := h.stopUser(context.Background(), sessionKey("S-1-5-21-1-2-3-1001"), true); err != nil {
 		t.Fatal(err)
 	}
-	h.Logon(maxTrackedUserManagers + 1)
-	if starts.Load() != maxTrackedUserManagers+1 || h.ManagerCount() != maxTrackedUserManagers {
+	h.Logon(maxTrackedUserAccounts + 1)
+	if starts.Load() != maxTrackedUserAccounts+1 || h.ManagerCount() != maxTrackedUserAccounts {
 		t.Fatal("successful cleanup did not release manager capacity")
 	}
 }
@@ -57,7 +57,7 @@ func TestUserSessionSnapshotLimitPreservesOwnership(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.sessions[1] != testSIDA || len(h.sessionRequests) != 0 {
+	if h.sessions[1] == nil || h.sessions[1].sid != testSIDA || len(h.sessionRequests) != 0 {
 		t.Fatal("oversized snapshot changed session ownership")
 	}
 }

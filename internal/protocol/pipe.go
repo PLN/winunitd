@@ -19,7 +19,8 @@ const MaintenancePipeName = `\\.\pipe\winunitd\maintenance`
 //
 // DialDefault requires the server process to be LocalSystem or
 // Administrators. DialUser requires the server token user SID to be that
-// user-manager identity. DialPipe does not check (notify and tests).
+// user-manager identity. DialPipe does not check (notify and tests); a caller
+// that dials the pipe of a level with it checks with VerifyUserLevelServer.
 //
 // DialPipe / DialDefault / DialUser open the pipe at PipeDialImpLevel
 // (SECURITY_IDENTIFICATION), not SECURITY_ANONYMOUS, so the server can
@@ -50,6 +51,17 @@ func UserPipeSDDL(sid string) (string, error) {
 		return "", fmt.Errorf("invalid SID %q", sid)
 	}
 	return "D:P(A;;GA;;;" + sid + ")(A;;GA;;;SY)(A;;GA;;;BA)", nil
+}
+
+// ProtectedUserPipeSDDL allows only LocalSystem and processes with
+// Administrators enabled, for the manager of sid that itself has them enabled.
+// The owner stays the user, which clients check, and may always rewrite the
+// access list; the high label keeps the user's limited processes from that.
+func ProtectedUserPipeSDDL(sid string) (string, error) {
+	if !ValidSID(sid) {
+		return "", fmt.Errorf("invalid SID %q", sid)
+	}
+	return "O:" + sid + "D:P(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;HI)", nil
 }
 
 // ValidSID reports whether s is an NT SID string (S-1-5-…), so it is safe

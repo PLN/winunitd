@@ -28,9 +28,10 @@ func ListenControl() (net.Listener, error) {
 	return nil, pipeUnavailable(DefaultPipeName)
 }
 
-// ListenUserControl is only available on Windows.
-func ListenUserControl(sid string) (net.Listener, error) {
-	return nil, pipeUnavailable(UserPipeName(sid))
+// ListenUserPipe is only available on Windows.
+func ListenUserPipe(name, sid string, protected bool) (net.Listener, error) {
+	_, _ = sid, protected
+	return nil, pipeUnavailable(name)
 }
 
 // DialPipe is only available on Windows.
@@ -51,6 +52,11 @@ func DialMaintenance(ctx context.Context) (net.Conn, error) {
 // DialUser is only available on Windows.
 func DialUser(ctx context.Context, sid string) (net.Conn, error) {
 	return DialPipe(ctx, UserPipeName(sid))
+}
+
+// VerifyUserLevelServer is only available on Windows.
+func VerifyUserLevelServer(_ net.Conn, sid string, level Level, _ func() (bool, error)) error {
+	return pipeUnavailable(UserLevelPipeName(sid, level))
 }
 
 // CurrentUserSID is only available on Windows.

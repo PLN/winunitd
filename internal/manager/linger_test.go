@@ -376,3 +376,40 @@ func serveControl(t *testing.T, h protocol.Handler, auth protocol.Authorizer) (*
 	}
 	return protocol.NewClient(conn), stop
 }
+
+// The upgrade list is made from the linger records, so none changes before it.
+func TestLingerChangesOnlyAfterTheUpgradeList(t *testing.T) {
+	h, _ := testLingerHost(t)
+	root := t.TempDir()
+	h.store = OpenLingerStore(filepath.Join(root, "linger"))
+	if _, err := h.EnableLinger(testSIDA); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(root, runtime.UpgradeListName)
+	if err := os.Mkdir(list, 0o700); err != nil { // cannot be read
+		t.Fatal(err)
+	}
+	h.cfg.BeforeLingerChange = runtime.NewUserStores(runtime.UserStoresConfig{DataRoot: root}).LoadUpgradeList
+	if _, err := h.EnableLinger(testSIDB); err == nil || !strings.Contains(err.Error(), "upgrade list") {
+		t.Fatalf("enable: %v", err)
+	}
+	if _, err := h.DisableLinger(testSIDA); err == nil || !strings.Contains(err.Error(), "upgrade list") {
+		t.Fatalf("disable: %v", err)
+	}
+	if h.Lingering(testSIDB) || !h.Lingering(testSIDA) {
+		t.Fatal("a refused change was made")
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.EnableLinger(testSIDB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DisableLinger(testSIDA); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(list)
+	if err != nil || !strings.Contains(string(data), testSIDA) || strings.Contains(string(data), testSIDB) {
+		t.Fatalf("list %s, %v", data, err)
+	}
+}
