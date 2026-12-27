@@ -70,6 +70,10 @@ type sessionLogonAPI struct {
 	duplicate func(tok io.Closer) (io.Closer, error)
 	// setSession moves a primary token to session 0.
 	setSession func(tok io.Closer) error
+	// administrators reports whether Administrators is enabled in the token.
+	administrators func(tok io.Closer) (bool, error)
+	// info reads the account and its profile folders from the token.
+	info func(tok io.Closer) (UserInfo, error)
 }
 
 // orderSessions puts active sessions first, then disconnected ones, each by
