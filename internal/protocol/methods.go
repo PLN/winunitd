@@ -307,6 +307,16 @@ type MachineStatus struct {
 	UserSessionFailures        []UserSessionFailure `json:"userSessionFailures,omitempty"`
 	OmittedUserSessionFailures int                  `json:"omittedUserSessionFailures,omitempty"`
 	Maintenance                *MaintenanceResult   `json:"maintenance,omitempty"`
+	// Level and the fields after it are set by a user manager that the service
+	// started for one level of an account. InstanceID identifies this start of
+	// the manager. ManagerLogon is the logon it runs on, "s4u" or "session", and
+	// ManagerLogonSession the session of that logon. FullRights says whether
+	// Administrators is enabled in its token.
+	Level               Level   `json:"level,omitempty"`
+	InstanceID          string  `json:"instanceId,omitempty"`
+	ManagerLogon        string  `json:"managerLogon,omitempty"`
+	ManagerLogonSession *uint32 `json:"managerLogonSession,omitempty"`
+	FullRights          *bool   `json:"fullRights,omitempty"`
 	// AdmissionHold is why this manager accepts no starts and launches no
 	// user managers, for example a build below the compatibility floor.
 	// Empty means admission is not held for that reason. It clears only when
@@ -434,6 +444,10 @@ type UnitStatus struct {
 	UserLogon    string `json:"userLogon,omitempty"`
 	UserSession  uint32 `json:"userSession,omitempty"`
 	InvocationID string `json:"invocationId,omitempty"`
+	// Level and InstanceID are those of the manager, as in MachineStatus.
+	// Status reports them; list-units does not.
+	Level      Level  `json:"level,omitempty"`
+	InstanceID string `json:"instanceId,omitempty"`
 	// StartedAt is when the main process of the current or last invocation was
 	// created; without a process, when the start succeeded. Restarts counts the
 	// automatic restarts since the last start that was not automatic.

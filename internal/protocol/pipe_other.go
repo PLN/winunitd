@@ -28,9 +28,10 @@ func ListenControl() (net.Listener, error) {
 	return nil, pipeUnavailable(DefaultPipeName)
 }
 
-// ListenUserControl is only available on Windows.
-func ListenUserControl(sid string) (net.Listener, error) {
-	return nil, pipeUnavailable(UserPipeName(sid))
+// ListenUserPipe is only available on Windows.
+func ListenUserPipe(name, sid string, protected bool) (net.Listener, error) {
+	_, _ = sid, protected
+	return nil, pipeUnavailable(name)
 }
 
 // DialPipe is only available on Windows.

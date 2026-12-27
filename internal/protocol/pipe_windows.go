@@ -68,9 +68,18 @@ func ListenControl() (net.Listener, error) {
 	return ListenPipe(DefaultPipeName)
 }
 
-// ListenUserControl listens on the per-user pipe for sid.
-func ListenUserControl(sid string) (net.Listener, error) {
-	return listenUserPipe(UserPipeName(sid), sid)
+// ListenUserPipe listens on name, one of the control pipes of a user manager of
+// sid. A protected pipe admits only LocalSystem and processes with
+// Administrators enabled, any other also the user.
+func ListenUserPipe(name, sid string, protected bool) (net.Listener, error) {
+	if !protected {
+		return listenUserPipe(name, sid)
+	}
+	sddl, err := ProtectedUserPipeSDDL(sid)
+	if err != nil {
+		return nil, err
+	}
+	return listenPipeSDDL(name, sddl)
 }
 
 // listenUserPipe names the user as owner of the pipe: the owner is otherwise

@@ -52,6 +52,17 @@ func UserPipeSDDL(sid string) (string, error) {
 	return "D:P(A;;GA;;;" + sid + ")(A;;GA;;;SY)(A;;GA;;;BA)", nil
 }
 
+// ProtectedUserPipeSDDL allows only LocalSystem and processes with
+// Administrators enabled, for the manager of sid that itself has them enabled.
+// The owner stays the user, which clients check, and may always rewrite the
+// access list; the high label keeps the user's limited processes from that.
+func ProtectedUserPipeSDDL(sid string) (string, error) {
+	if !ValidSID(sid) {
+		return "", fmt.Errorf("invalid SID %q", sid)
+	}
+	return "O:" + sid + "D:P(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;HI)", nil
+}
+
 // ValidSID reports whether s is an NT SID string (S-1-5-…), so it is safe
 // to embed in an SDDL ACE.
 func ValidSID(s string) bool {

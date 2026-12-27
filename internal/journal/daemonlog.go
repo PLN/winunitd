@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -151,6 +152,13 @@ type DaemonLog struct {
 	write     func([]byte) error
 	emit      func(DaemonEventView)
 }
+
+var protectedFiles atomic.Bool
+
+// ProtectFiles makes this process write its unit journals and its daemon log for
+// SYSTEM and processes with Administrators enabled only, not for its account. A
+// user manager with full rights calls it before it opens either.
+func ProtectFiles() { protectedFiles.Store(true) }
 
 // DaemonLogPath is <root>/daemon/daemon.log.
 func DaemonLogPath(root string) string {
