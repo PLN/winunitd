@@ -277,6 +277,10 @@ stopped. Otherwise 0.7.0 uses the old copy and not what changed under 0.6.5.
 
 ## Limits
 
+- Keep only unit files in the directories under `C:\ProgramData\winunitd\users`. The
+  directories above a standard user's store are closed to that user, so a program that
+  runs from inside it can fail: Node.js scripts do, and PowerShell starts in `C:\`
+  instead of the store.
 - winunitd protects its pipes and its directories in `C:\ProgramData`. It does not protect
   what a unit starts. If a unit with full rights runs a script from the profile, or a
   program that reads its settings there, a program without those rights can steer it.
