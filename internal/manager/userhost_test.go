@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 	"github.com/PLN/winunitd/internal/runtime/runtimetest"
 )
@@ -19,6 +20,9 @@ const (
 	testSIDA = "S-1-5-21-1-2-3-1001"
 	testSIDB = "S-1-5-21-1-2-3-1002"
 )
+
+func sessionKey(sid string) userKey    { return userKey{sid, protocol.LevelSession} }
+func backgroundKey(sid string) userKey { return userKey{sid, protocol.LevelBackground} }
 
 type fakeUserMgr struct {
 	sid   string

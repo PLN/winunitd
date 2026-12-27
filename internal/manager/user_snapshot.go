@@ -9,7 +9,7 @@ import (
 
 // Caller holds h.mu; copying a system snapshot also holds the manager lock.
 func (h *UserHost) snapshotLocked() (*protocol.UserHostSnapshot, error) {
-	if len(h.bySID) > maxTrackedUserManagers || len(h.lingerRecords) > maxTrackedUserManagers || len(h.sessions) > runtime.MaxInteractiveSessions || len(h.sessionRequests) > runtime.MaxInteractiveSessions || len(h.sessionObservations) > runtime.MaxInteractiveSessions || len(h.nativeWork) > maxNativeUserWorkTotal {
+	if len(h.managers) > maxUserManagers || len(h.lingerRecords) > maxTrackedUserAccounts || len(h.sessions) > runtime.MaxInteractiveSessions || len(h.sessionRequests) > runtime.MaxInteractiveSessions || len(h.sessionObservations) > runtime.MaxInteractiveSessions || len(h.nativeWork) > maxNativeUserWorkTotal {
 		return nil, protocol.ErrFailed("user-host snapshot exceeds admitted record bounds")
 	}
 	view := h.decisionSnapshotLocked()
@@ -34,7 +34,11 @@ func (h *UserHost) snapshotLocked() (*protocol.UserHostSnapshot, error) {
 		ids[id] = struct{}{}
 	}
 	for id := range ids {
-		out.Sessions = append(out.Sessions, protocol.UserSessionSnapshot{SessionID: id, SID: h.sessions[id], PendingRequest: h.sessionRequests[id]})
+		session := protocol.UserSessionSnapshot{SessionID: id, PendingRequest: h.sessionRequests[id]}
+		if signIn := h.sessions[id]; signIn != nil {
+			session.SID = signIn.sid
+		}
+		out.Sessions = append(out.Sessions, session)
 	}
 	slices.SortFunc(out.Sessions, func(a, b protocol.UserSessionSnapshot) int {
 		if a.SessionID < b.SessionID {

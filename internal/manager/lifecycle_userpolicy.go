@@ -1,10 +1,12 @@
 package manager
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 
+	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 )
 
@@ -20,18 +22,25 @@ func (o userSessionOrigin) currentLocked(h *UserHost) bool {
 	return h.sessionRequests[o.session] == o.request && h.admissionRevision == o.revision
 }
 
-// mayRunLocked reports whether sid may have a manager: it has a linger grant, or
-// a session, whichever that is, that the policy admits. probed is whether its
-// unit files were seen, for a policy that asks for them. Caller holds h.mu.
-func (h *UserHost) mayRunLocked(sid string, probed bool) bool {
-	if h.lingeringLocked(sid) {
-		return true
+// mayRunLocked reports whether the account may have a manager at the level. Each
+// level has its own grant, and one that lives in a session also needs a sign-in,
+// whichever that is. probed is whether the account's unit files were seen, for a
+// policy that asks for them. Caller holds h.mu.
+func (h *UserHost) mayRunLocked(key userKey, probed bool) bool {
+	switch key.level {
+	case protocol.LevelBackground:
+		return h.lingeringLocked(key.sid)
+	case protocol.LevelSession:
+		allow, probe := h.admission.decision(key.sid)
+		return (allow || probe && probed) && h.signedInLocked(key.sid)
 	}
-	if allow, probe := h.admission.decision(sid); !allow && (!probe || !probed) {
-		return false
-	}
-	for _, mapped := range h.sessions {
-		if mapped == sid {
+	return false
+}
+
+// signedInLocked reports whether the account is signed in to any session.
+func (h *UserHost) signedInLocked(sid string) bool {
+	for _, signIn := range h.sessions {
+		if signIn.sid == sid {
 			return true
 		}
 	}
@@ -41,41 +50,41 @@ func (h *UserHost) mayRunLocked(sid string, probed bool) bool {
 // startWantedLocked reports whether an accepted start may still go on. Events
 // that repeat what is known, the periodic pass and policy edits for others do
 // not end it. Caller holds h.mu.
-func (h *UserHost) startWantedLocked(w *userNativeWork) bool {
-	return !w.withdrawn && h.mayRunLocked(w.sid, w.probed)
+func (h *UserHost) startWantedLocked(start *userStart) bool {
+	return !start.withdrawn && h.mayRunLocked(start.key, start.probed) &&
+		(start.signIn == nil || h.sessions[start.signIn.session] == start.signIn)
 }
 
-// withdrawStartsLocked ends every start in flight for sid, so that a session or
-// grant that comes back meanwhile does not revive one with an old token.
-func (h *UserHost) withdrawStartsLocked(sid string) {
+// withdrawStartsLocked ends every start in flight that has lost its grant or its
+// sign-in, so that one that comes back does not revive it with an old token.
+func (h *UserHost) withdrawStartsLocked() {
 	for w := range h.nativeWork {
-		if w.sid == sid {
-			w.withdrawn = true
+		if w.start != nil && !h.startWantedLocked(w.start) {
+			w.start.withdrawn = true
 		}
 	}
 }
 
-// withdrawGrantLocked ends what the linger grant of sid held, after that grant
-// was removed or replaced: every start that logs on with it, and one for a
-// session that has ended since. Caller holds h.mu.
+// withdrawGrantLocked ends the starts that log on with the linger grant of sid,
+// after that grant was removed or replaced. Caller holds h.mu.
 func (h *UserHost) withdrawGrantLocked(sid string) {
-	held := h.mayRunLocked(sid, true)
 	for w := range h.nativeWork {
-		if w.sid == sid && (w.linger || !held) {
-			w.withdrawn = true
+		if w.start != nil && w.start.key == (userKey{sid, protocol.LevelBackground}) {
+			w.start.withdrawn = true
 		}
 	}
 }
 
-// forgetSessionLocked removes a session that ended or now belongs to another
-// user, and withdraws the starts of its user unless something else holds them.
-func (h *UserHost) forgetSessionLocked(sessionID uint32) string {
-	sid := h.sessions[sessionID]
-	delete(h.sessions, sessionID)
-	if sid != "" && !h.mayRunLocked(sid, true) {
-		h.withdrawStartsLocked(sid)
+// endSignInLocked removes the sign-in to a session, and the starts that used it.
+// It returns the account that was signed in.
+func (h *UserHost) endSignInLocked(sessionID uint32) string {
+	signIn := h.sessions[sessionID]
+	if signIn == nil {
+		return ""
 	}
-	return sid
+	delete(h.sessions, sessionID)
+	h.withdrawStartsLocked()
+	return signIn.sid
 }
 
 func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWork, error) {
@@ -110,7 +119,7 @@ func (h *UserHost) acceptSessionRequest(sessionID uint32) (uint64, *userNativeWo
 // that has no user yet. Caller holds h.mu.
 func (h *UserHost) sessionUserUnknownLocked() bool {
 	for id := range h.sessionRequests {
-		if _, known := h.sessions[id]; !known {
+		if h.sessions[id] == nil {
 			return true
 		}
 	}
@@ -125,36 +134,73 @@ func (h *UserHost) finishSessionRequest(sessionID uint32, request uint64) {
 	}
 }
 
-func (h *UserHost) acceptSessionIdentity(origin userSessionOrigin, sid string, probed bool, work *userNativeWork) (bool, error) {
+// acceptSignIn records who is signed in to a session, whatever is granted to that
+// account: a borrowed logon and the state of its levels depend on it too. It
+// returns nil for a lookup that a later event replaced.
+func (h *UserHost) acceptSignIn(origin userSessionOrigin, sid string) (*userSignIn, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || !origin.currentLocked(h) {
-		return false, nil
+	if h.closed || h.sessionRequests[origin.session] != origin.request {
+		return nil, nil
 	}
-	if _, known := h.sessions[origin.session]; !known && len(h.sessions) >= runtime.MaxInteractiveSessions {
-		return false, fmt.Errorf("session admission exceeds limit %d", runtime.MaxInteractiveSessions)
+	if known := h.sessions[origin.session]; known != nil {
+		if known.sid == sid {
+			return known, nil
+		}
+		h.queueAccountCleanupLocked(h.endSignInLocked(origin.session))
+	} else if len(h.sessions) >= runtime.MaxInteractiveSessions {
+		return nil, fmt.Errorf("session admission exceeds limit %d", runtime.MaxInteractiveSessions)
 	}
-	if h.sessions[origin.session] != sid {
-		h.forgetSessionLocked(origin.session)
-	}
-	h.sessions[origin.session] = sid
-	work.sid, work.probed, work.launching = sid, probed, ""
-	return true, nil
+	signIn := &userSignIn{session: origin.session, sid: sid}
+	h.sessions[origin.session] = signIn
+	return signIn, nil
 }
 
+var (
+	errStartUnwanted   = errors.New("user manager launch is no longer requested")
+	errStartInProgress = errors.New("another start of this user manager is in progress")
+	errStartDelayed    = errors.New("user manager recovery is delayed")
+)
+
+// acceptStartLocked makes work the one start of a manager. launching names the
+// native call that follows at once, if any. Caller holds h.mu.
+func (h *UserHost) acceptStartLocked(work *userNativeWork, start *userStart, launching string) error {
+	inst := h.managers[start.key]
+	switch {
+	case h.closed:
+		return fmt.Errorf("user host is shutting down or closed")
+	case !h.startWantedLocked(start):
+		return errStartUnwanted
+	case h.startingLocked(start.key):
+		return errStartInProgress
+	case inst != nil && inst.proc == nil && h.cfg.Now().Before(inst.nextStart):
+		return errStartDelayed
+	}
+	work.start, work.launching = start, launching
+	return nil
+}
+
+func (h *UserHost) acceptStart(work *userNativeWork, start *userStart, launching string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.acceptStartLocked(work, start, launching)
+}
+
+// recordLogoff ends the sign-in to a session and returns the account it was of.
 func (h *UserHost) recordLogoff(sessionID uint32) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextSessionRequest++ // invalidate an enumeration predating this logoff
-	sid := h.forgetSessionLocked(sessionID)
+	sid := h.endSignInLocked(sessionID)
 	delete(h.sessionRequests, sessionID)
 	delete(h.sessionObservations, sessionID)
 	return sid
 }
 
 // p is a validated private copy. Revocation effects recheck the latest policy
-// after acquiring the SID gate, so an obsolete selection cannot kill a new owner.
-func (h *UserHost) acceptAdmissionPolicy(p UserAdmission) ([]string, error) {
+// after acquiring the manager's gate, so an obsolete selection cannot kill a new
+// owner.
+func (h *UserHost) acceptAdmissionPolicy(p UserAdmission) ([]userKey, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -166,32 +212,30 @@ func (h *UserHost) acceptAdmissionPolicy(p UserAdmission) ([]string, error) {
 		for id := range h.sessionObservations {
 			h.sessionObservations[id] = userSessionObservation{}
 		}
+		h.withdrawStartsLocked()
 	}
-	var revoked []string
-	for sid := range h.bySID {
-		allow, probe := p.decision(sid)
-		if !allow && !probe && !h.lingeringLocked(sid) {
-			revoked = append(revoked, sid)
+	var revoked []userKey
+	for key := range h.managers {
+		if h.admissionRevokedLocked(key) {
+			revoked = append(revoked, key)
 		}
 	}
 	return revoked, nil
 }
 
-// Caller owns the SID gate. Returned instance identity remains the cleanup owner.
-func (h *UserHost) acceptAdmissionRevocation(sid string) (*userInstance, bool) {
+// admissionRevokedLocked reports whether the policy no longer allows a session
+// manager. One that was admitted for its unit files stays when they go.
+func (h *UserHost) admissionRevokedLocked(key userKey) bool {
+	allow, probe := h.admission.decision(key.sid)
+	return key.level == protocol.LevelSession && !allow && !probe
+}
+
+// Caller owns the manager's gate. Returned instance identity remains the cleanup
+// owner.
+func (h *UserHost) acceptAdmissionRevocation(key userKey) (*userInstance, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	allow, probe := h.admission.decision(sid)
-	inst := h.bySID[sid]
-	revoke := !allow && !probe && !h.lingeringLocked(sid)
-	if revoke {
-		for session, mapped := range h.sessions {
-			if mapped == sid {
-				h.forgetSessionLocked(session)
-			}
-		}
-	}
-	return inst, revoke
+	return h.managers[key], h.admissionRevokedLocked(key)
 }
 
 // Caller owns lingerIO and the accepted native work until persistence publication.
@@ -200,6 +244,7 @@ func (h *UserHost) acceptAdmissionRevocation(sid string) (*userInstance, bool) {
 func (h *UserHost) acceptLingerMutation(rec runtime.LingerRecord, enable bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	h.lingerRevision++
 	known, present := h.lingerRecords[rec.SID]
 	if enable {
@@ -217,6 +262,7 @@ func (h *UserHost) acceptLingerMutation(rec runtime.LingerRecord, enable bool) {
 func (h *UserHost) acceptLingerSnapshot(accepted map[string]runtime.LingerRecord, scanError string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.levelsChangedLocked()
 	var removed []string
 	if !h.closed {
 		previous := h.lingerRecords

@@ -1,0 +1,35 @@
+package manager
+
+import (
+	"fmt"
+
+	"github.com/PLN/winunitd/internal/protocol"
+)
+
+// userKey names one user manager: an account at one level.
+type userKey struct {
+	sid   string
+	level protocol.Level
+}
+
+// String names the manager in logs and reports, and its operation gate.
+func (k userKey) String() string { return fmt.Sprintf("%s (%s)", k.sid, k.level) }
+
+// userSignIn is one sign-in to a session. Its address is its identity: a later
+// sign-in to that session is another one, also when it is the same account's.
+type userSignIn struct {
+	session uint32
+	sid     string
+}
+
+// userStart is one accepted attempt to start a manager. It ends with the grant
+// or the sign-in it was accepted for, whatever else the account has or gets
+// meanwhile. All under h.mu.
+type userStart struct {
+	key    userKey
+	signIn *userSignIn // whose token it uses; nil for a logon of its own
+	probed bool        // whether unit files were found, for a policy that asks for them
+	// withdrawn is set once the start is no longer wanted. A grant that comes
+	// back does not revive it.
+	withdrawn bool
+}

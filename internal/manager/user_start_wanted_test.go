@@ -4,13 +4,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/PLN/winunitd/internal/runtime"
 )
 
 // What happens while Windows creates the manager ends that start only when the
-// user lost the session, the grant or the admission it was accepted for.
+// account lost the sign-in, the grant or the admission it was accepted for.
 func TestStartInFlightEndsOnlyWhenNoLongerWanted(t *testing.T) {
 	explicit := func(rules map[string]string) UserAdmission { return UserAdmission{Mode: "explicit", Users: rules} }
 	for _, tc := range []struct {
@@ -24,7 +23,7 @@ func TestStartInFlightEndsOnlyWhenNoLongerWanted(t *testing.T) {
 		{name: "policy edit for another user", kept: true, during: func(t *testing.T, h *UserHost) {
 			mustAdmit(t, h, explicit(map[string]string{testSIDA: "enabled", testSIDB: "disabled"}))
 		}},
-		{name: "sign-out with another session left", kept: true, during: func(_ *testing.T, h *UserHost) { h.Logon(3); h.recordLogoff(1) }},
+		{name: "sign-out with another session left", during: func(_ *testing.T, h *UserHost) { h.Logon(3); h.recordLogoff(1) }},
 		{name: "sign-out", during: func(_ *testing.T, h *UserHost) { h.recordLogoff(1) }},
 		{name: "sign-out and sign-in again", during: func(_ *testing.T, h *UserHost) { h.recordLogoff(1); h.Logon(1) }},
 		{name: "denying policy", during: func(t *testing.T, h *UserHost) {
@@ -128,8 +127,8 @@ func TestRefusedEventLeavesTheLookupInProgress(t *testing.T) {
 	}
 }
 
-// A pass meets the lookup of a session whose user already has a manager, or is
-// about to get one through the linger grant.
+// A pass meets the lookup of a session whose user already has a manager, or has
+// a linger grant too.
 func TestPassWaitsForTheUserOfASession(t *testing.T) {
 	setup := func(t *testing.T) (h *UserHost, store *LingerStore, entered, release chan struct{}) {
 		h, store = testLingerHost(t)
@@ -153,7 +152,7 @@ func TestPassWaitsForTheUserOfASession(t *testing.T) {
 		h, _, entered, release := setup(t)
 		h.Logon(1)
 		h.mu.Lock()
-		p := h.bySID[testSIDA].proc.(*fakeUserMgr)
+		p := h.managers[sessionKey(testSIDA)].proc.(*fakeUserMgr)
 		h.mu.Unlock()
 		done := make(chan struct{})
 		go func() { h.Reconcile(); close(done) }()
@@ -172,12 +171,11 @@ func TestPassWaitsForTheUserOfASession(t *testing.T) {
 		}
 		h.dispatchLogon(2, true)
 		awaitNativeWork(t, entered)
-		time.AfterFunc(100*time.Millisecond, func() { close(release) })
-		h.Reconcile()
 		h.StartLingering()
-		waitCond(t, func() bool { return h.Alive(testSIDA) })
-		if s := h.decisionSnapshot(); len(s.instances) != 1 || s.instances[0].SessionID != 2 {
-			t.Fatalf("instances %+v", s.instances)
+		if !h.alive(backgroundKey(testSIDA)) || h.alive(sessionKey(testSIDA)) {
+			t.Fatal("the background manager waited for the lookup of a session")
 		}
+		close(release)
+		waitCond(t, func() bool { return h.alive(sessionKey(testSIDA)) })
 	})
 }

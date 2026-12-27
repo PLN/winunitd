@@ -43,6 +43,31 @@ type userDecisionSnapshot struct {
 	omittedFailures          int
 }
 
+// oldNameKeyLocked is the manager of an account that callers of the pipe name
+// without a level reach: a session manager that has the name keeps it, else it is
+// the background manager's while the account lingers. Status has one row per
+// account, for this one. Caller holds h.mu.
+func (h *UserHost) oldNameKeyLocked(sid string) userKey {
+	background, session := userKey{sid, protocol.LevelBackground}, userKey{sid, protocol.LevelSession}
+	if inst := h.managers[session]; inst != nil && inst.proc != nil && inst.oldName {
+		return session
+	}
+	if h.managers[background] != nil || h.lingeringLocked(sid) {
+		return background
+	}
+	return session
+}
+
+// levelsChangedLocked follows every change of a grant or an instance. Caller
+// holds h.mu.
+func (h *UserHost) levelsChangedLocked() {
+	for key, inst := range h.managers {
+		if key.level == protocol.LevelSession && inst.proc != nil && !h.lingeringLocked(key.sid) && h.managers[userKey{key.sid, protocol.LevelBackground}] == nil {
+			inst.oldName = true
+		}
+	}
+}
+
 // Copy one bounded decision view without filesystem or process-handle queries.
 // A running decision is revised by reconciliation after an observed process exit.
 func (h *UserHost) decisionSnapshot() userDecisionSnapshot {
@@ -72,10 +97,13 @@ func (h *UserHost) decisionSnapshotLocked() userDecisionSnapshot {
 		}
 	}
 	sessions := make(map[string]int)
-	for _, sid := range h.sessions {
-		sessions[sid]++
+	for _, signIn := range h.sessions {
+		sessions[signIn.sid]++
 	}
-	for sid, inst := range h.bySID {
+	for key, inst := range h.managers {
+		if key != h.oldNameKeyLocked(key.sid) {
+			continue
+		}
 		state := "starting"
 		switch {
 		case inst.uncertain:
@@ -86,9 +114,9 @@ func (h *UserHost) decisionSnapshotLocked() userDecisionSnapshot {
 		case inst.err != "":
 			state = "waiting"
 		}
-		result.instances = append(result.instances, protocol.UserManagerStatus{InstanceID: inst.id, AdmissionRevision: inst.admissionRevision, LingerRevision: inst.lingerRevision, SID: sid, Mode: inst.mode, SessionID: inst.session, PID: inst.pid, State: state, InteractiveSessions: sessions[sid]})
+		result.instances = append(result.instances, protocol.UserManagerStatus{InstanceID: inst.id, AdmissionRevision: inst.admissionRevision, LingerRevision: inst.lingerRevision, SID: key.sid, Mode: inst.mode, SessionID: inst.session, PID: inst.pid, State: state, InteractiveSessions: sessions[key.sid]})
 		if state != "running" {
-			r := protocol.UserRecoveryStatus{InstanceID: inst.id, SID: sid, State: state, Error: inst.err}
+			r := protocol.UserRecoveryStatus{InstanceID: inst.id, SID: key.sid, State: state, Error: inst.err}
 			if state == "waiting" && !inst.nextStart.IsZero() {
 				r.NextAttemptAt = inst.nextStart.UTC().Format(time.RFC3339Nano)
 			}

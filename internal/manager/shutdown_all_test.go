@@ -165,8 +165,8 @@ func TestUserHostShutdownIndependentUserAndNativeCleanup(t *testing.T) {
 	h, _, procs := testUserHost(t, map[uint32]string{1: testSIDA, 2: testSIDB}, nil)
 	h.Logon(1)
 	h.Logon(2)
-	// A blocked SID gate models accepted creation or another native observer.
-	unlock := h.ops.lock(testSIDA)
+	// A blocked gate models accepted creation or another native observer.
+	unlock := h.ops.lock(sessionKey(testSIDA).String())
 	var once sync.Once
 	release := func() { once.Do(unlock) }
 	defer release()

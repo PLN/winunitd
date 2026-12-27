@@ -112,7 +112,7 @@ func TestShutdownAsksEveryUserManagerFirst(t *testing.T) {
 		if p.aliveAtKill.Load() != p.deaf || p.kills.Load() != 1 {
 			t.Errorf("%s: terminated alive=%v, cleanups=%d, deaf=%v", p.sid, p.aliveAtKill.Load(), p.kills.Load(), p.deaf)
 		}
-		if named := reports != nil && strings.Contains(reports.Error(), p.sid+" did not stop within"); named != p.deaf {
+		if named := reports != nil && strings.Contains(reports.Error(), p.sid+" (session) did not stop within"); named != p.deaf {
 			t.Errorf("%s: reported=%v, deaf=%v", p.sid, named, p.deaf)
 		}
 	}
@@ -129,7 +129,7 @@ func TestSignOutLeavesTheManagerItsWholeLimit(t *testing.T) {
 	var reported atomic.Pointer[string]
 	h.cfg.ReportStop = func(reason string) { reported.Store(&reason) }
 	started := time.Now()
-	h.queueIdleCleanup(h.recordLogoff(1))
+	h.queueAccountCleanup(h.recordLogoff(1))
 	waitUntil(t, 5*time.Second, func() bool { return procs[0].kills.Load() == 1 })
 	if took := time.Since(started); took < limit {
 		t.Fatalf("terminated after %v, limit %v", took, limit)
@@ -143,7 +143,7 @@ func TestSignOutLeavesTheManagerItsWholeLimit(t *testing.T) {
 func TestShutdownJoinsAStopInProgress(t *testing.T) {
 	h, procs := stoppableHost(t, time.Second, 1, 1)
 	started := time.Now()
-	h.queueIdleCleanup(h.recordLogoff(1))
+	h.queueAccountCleanup(h.recordLogoff(1))
 	waitUntil(t, time.Second, func() bool { return procs[0].asked.Load() == 1 })
 	time.Sleep(200 * time.Millisecond)
 	if err := h.Shutdown(context.Background()); err != nil {
@@ -244,7 +244,7 @@ func TestShutdownGivesUpOnLaunchesThatDoNotReturn(t *testing.T) {
 	if took := time.Since(started); took < limit || took > limit+2*time.Second {
 		t.Errorf("shutdown took %v, want about %v", took, limit)
 	}
-	want := "user logon of session 7: launch did not return\nuser manager " + testSIDA + ": launch did not return"
+	want := "user logon of session 7: launch did not return\nuser manager " + testSIDA + " (session): launch did not return"
 	if !errors.Is(err, ErrLaunchPending) || err.Error() != want {
 		t.Errorf("error %v", err)
 	}
@@ -306,7 +306,7 @@ func TestShutdownStopsAManagerBesideAHangingLogon(t *testing.T) {
 	h.acceptUserShutdown()
 	over, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := h.stopUserForShutdown(context.Background(), over, testSIDA); err != nil || h.Alive(testSIDA) {
+	if err := h.stopUserForShutdown(context.Background(), over, sessionKey(testSIDA)); err != nil || h.Alive(testSIDA) {
 		t.Errorf("manager running: %v, error %v", h.Alive(testSIDA), err)
 	}
 	close(release)

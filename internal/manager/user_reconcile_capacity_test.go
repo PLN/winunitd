@@ -30,8 +30,8 @@ func TestUserReconcileHasCapacityDuringAdmissionSaturation(t *testing.T) {
 	t.Cleanup(h.Close)
 	p := &fakeUserMgr{}
 	p.alive.Store(true)
-	h.bySID[testSIDA] = &userInstance{sid: testSIDA, proc: p}
-	h.sessions[100] = testSIDA
+	h.managers[sessionKey(testSIDA)] = &userInstance{key: sessionKey(testSIDA), proc: p}
+	h.sessions[100] = &userSignIn{session: 100, sid: testSIDA}
 	for i := 0; i < maxNativeUserWork; i++ {
 		h.dispatchLogon(uint32(i+1), true)
 		awaitNativeWork(t, entered)
