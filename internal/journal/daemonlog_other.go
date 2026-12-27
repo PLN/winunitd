@@ -19,6 +19,8 @@ func finalPath(f *os.File) (string, error) {
 	return filepath.Abs(f.Name())
 }
 
+func finalRoot(root string) (string, error) { return filepath.EvalSymlinks(root) }
+
 func pathWithin(root, path string) bool {
 	return withinRoot(root, path)
 }
