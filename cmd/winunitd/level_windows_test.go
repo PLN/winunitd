@@ -54,7 +54,7 @@ func TestLevelManagerServesItsPipeAndTheOldName(t *testing.T) {
 			}
 			programData := t.TempDir()
 			writeAccountLevels(t, filepath.Join(programData, "winunitd"), sid,
-				`{"sid":"`+sid+`","levels":{"background":{"state":"not-allowed"}}}`)
+				`{"sid":"`+sid+`","levels":{"background":{"state":"not-allowed"},"session":{"state":"running"},"session-admin":{"state":"not-allowed"}}}`)
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			cmd := levelManagerCommand(ctx, t, pipe, sid, programData, "0", "--base-dir", t.TempDir(),
@@ -189,4 +189,31 @@ func TestLevelManagerRefusesWithoutWriting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The service replaces the state file right after it launched a session manager,
+// which reads it at that moment.
+func TestOldNameIsDecidedWhileTheStateFileIsBusy(t *testing.T) {
+	const sid = "S-1-5-21-1-2-3-1001"
+	root := t.TempDir()
+	writeAccountLevels(t, root, sid,
+		`{"sid":"`+sid+`","levels":{"background":{"state":"not-allowed"},"session":{"state":"starting"},"session-admin":{"state":"not-allowed"}}}`)
+	path, err := windows.UTF16PtrFromString(filepath.Join(root, "levels", sid+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 { // a slow machine can use up the reader's patience
+		h, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		time.AfterFunc(30*time.Millisecond, func() { _ = windows.CloseHandle(h); close(released) })
+		allowed := backgroundNotAllowed(root, sid)
+		<-released
+		if allowed {
+			return
+		}
+	}
+	t.Fatal("a file in use for a moment was taken to say nothing")
 }

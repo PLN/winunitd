@@ -212,7 +212,8 @@ func patiently(change func() error) error {
 	}
 }
 
-func readAccount(dir, sid string) (*protocol.AccountLevels, error) {
+// ReadAccount reads the state file of the account sid in dir, see Dir.
+func ReadAccount(dir, sid string) (*protocol.AccountLevels, error) {
 	var account protocol.AccountLevels
 	name := sid + ".json"
 	if err := readState(filepath.Join(dir, name), &account); err != nil {

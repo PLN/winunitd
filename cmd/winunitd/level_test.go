@@ -97,10 +97,10 @@ func TestWhoMayTakeTheOldName(t *testing.T) {
 		file string
 		want bool
 	}{
-		"not allowed":     {`{"sid":"` + sid + `","levels":{"background":{"state":"not-allowed","code":"no-grant"}}}`, true},
-		"restarting":      {`{"sid":"` + sid + `","levels":{"background":{"state":"waiting"}}}`, false},
+		"not allowed":     {`{"sid":"` + sid + `","levels":{"background":{"state":"not-allowed","code":"no-grant"},"session":{"state":"running"},"session-admin":{"state":"not-allowed"}}}`, true},
+		"restarting":      {`{"sid":"` + sid + `","levels":{"background":{"state":"waiting"},"session":{"state":"running"},"session-admin":{"state":"not-allowed"}}}`, false},
 		"not mentioned":   {`{"sid":"` + sid + `","levels":{"session":{"state":"running"}}}`, false},
-		"another account": {`{"sid":"S-1-5-21-1-2-3-1002","levels":{"background":{"state":"not-allowed"}}}`, false},
+		"another account": {`{"sid":"S-1-5-21-1-2-3-1002","levels":{"background":{"state":"not-allowed"},"session":{"state":"running"},"session-admin":{"state":"not-allowed"}}}`, false},
 		"unusable":        {`{`, false},
 		"missing":         {"", false},
 	} {

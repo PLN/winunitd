@@ -186,7 +186,7 @@ func (l *locator) states(ctx context.Context, sid string) ([]LevelState, error) 
 		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, err)
 	}
 	service, serviceErr := readService(dir)
-	account, accountErr := readAccount(dir, sid)
+	account, accountErr := ReadAccount(dir, sid)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAvailabilityUnknown, err)
 	}

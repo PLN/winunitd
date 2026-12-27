@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/userlevel"
 )
 
 // oldNameRetry is how often a manager of a level tries for the pipe name from
@@ -80,13 +78,6 @@ func mayTakeOldName(level protocol.Level, dataRoot, sid string) func() bool {
 // that the account may not have a background manager. A file that is missing or
 // unusable does not say so.
 func backgroundNotAllowed(dataRoot, sid string) bool {
-	data, err := os.ReadFile(filepath.Join(dataRoot, "levels", sid+".json"))
-	if err != nil {
-		return false
-	}
-	var account protocol.AccountLevels
-	if err := json.Unmarshal(data, &account); err != nil || account.SID != sid {
-		return false
-	}
-	return account.Levels[protocol.LevelBackground].State == protocol.LevelStateNotAllowed
+	account, err := userlevel.ReadAccount(userlevel.Dir(dataRoot), sid)
+	return err == nil && account.Levels[protocol.LevelBackground].State == protocol.LevelStateNotAllowed
 }
