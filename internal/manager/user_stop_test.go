@@ -328,3 +328,35 @@ func TestShutdownGivesUpOnAnEnumerationThatHangs(t *testing.T) {
 		t.Fatalf("shutdown: %v", err)
 	}
 }
+
+// Only a stop that failed or is overdue needs somebody's attention.
+func TestStopWithinItsLimitIsNoFailedCleanup(t *testing.T) {
+	h := testLevelHost(t)
+	h.Reconcile()
+	allowSessionAdmin(h, testSIDA)
+	p := newStoppable(testSIDA, true)
+	h.cfg.Start = func(runtime.UserManagerSpec) (runtime.UserManagerProc, error) { return p, nil }
+	h.Logon(1)
+	key := sessionAdminKey(testSIDA)
+	h.recordLogoff(1)
+	stop := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if err := h.stopUser(ctx, key, true); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("stop: %v", err)
+		}
+	}
+	stop()
+	wantState(t, h, protocol.LevelSessionAdmin, protocol.LevelStateStopping, "")
+	h.mu.Lock()
+	h.managers[key].stopDue = time.Now()
+	h.mu.Unlock()
+	stop()
+	wantState(t, h, protocol.LevelSessionAdmin, protocol.LevelStateStopping, protocol.LevelCodeCleanupPending)
+	p.end()
+	if err := h.stopUser(t.Context(), key, true); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, h, protocol.LevelSessionAdmin, protocol.LevelStateNotSignedIn, protocol.LevelCodeNoSession)
+}
