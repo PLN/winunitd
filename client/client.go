@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PLN/winunitd/internal/protocol"
+	"github.com/PLN/winunitd/internal/userlevel"
 )
 
 // ErrClosed is returned by requests on a closed Client.
@@ -55,6 +56,37 @@ func DialCurrentUser(ctx context.Context) (*Client, error) {
 		return nil, err
 	}
 	return DialUser(ctx, sid)
+}
+
+// DialUserLevel connects to the manager of one level of the user with this
+// SID. It never falls back to another level or to the manager that DialUser
+// reaches. A bad SID or level is os.ErrInvalid, before anything is dialled;
+// any other failure is a *LevelError that matches one of the Err outcomes.
+func DialUserLevel(ctx context.Context, sid string, level Level) (*Client, error) {
+	conn, err := userlevel.Dial(ctx, sid, level)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(conn), nil
+}
+
+// DialCurrentUserLevel connects to the manager of one level of the calling
+// process's user, as DialUserLevel does.
+func DialCurrentUserLevel(ctx context.Context, level Level) (*Client, error) {
+	sid, err := protocol.CurrentUserSID()
+	if err != nil {
+		return nil, err
+	}
+	return DialUserLevel(ctx, sid, level)
+}
+
+// UserLevels returns the state of each of the three levels of the user with
+// this SID, as the running service last recorded it. It fails with
+// ErrCallerNotAllowed, ErrLevelsUnsupported or ErrAvailabilityUnknown when
+// there is no such record for this caller; a level that is not running is a
+// state, not an error.
+func UserLevels(ctx context.Context, sid string) ([]LevelState, error) {
+	return userlevel.States(ctx, sid)
 }
 
 func newClient(conn net.Conn) *Client {
