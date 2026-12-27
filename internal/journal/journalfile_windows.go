@@ -19,13 +19,16 @@ import (
 // convention instead. The store's process user is the scope owner (LocalSystem
 // for the system manager, the signed-in user for a user manager, which runs in
 // its own process). New files are created with that owner and a protected DACL
-// allowing only the owner, SYSTEM and Administrators. Rotation renames within
-// the journal directory, which keeps the descriptor on each archive.
+// allowing only the owner, SYSTEM and Administrators. In a manager with full
+// rights Administrators is the owner instead (see ProtectFiles). Rotation
+// renames within the journal directory, which keeps the descriptor on each
+// archive.
 
-// Match os.OpenFile(O_CREATE|O_RDWR|O_APPEND) access, plus WRITE_DAC so the
-// handle itself can repair an existing file without a second path lookup.
+// Match os.OpenFile(O_CREATE|O_RDWR|O_APPEND) access. journalSecurityAccess
+// comes on top, so that the handle itself can repair an existing file without a
+// second path lookup.
 const journalFileAccess = windows.GENERIC_READ | windows.FILE_APPEND_DATA | windows.FILE_WRITE_ATTRIBUTES |
-	fileWriteEA | windows.READ_CONTROL | windows.WRITE_DAC | windows.SYNCHRONIZE
+	fileWriteEA | windows.READ_CONTROL | windows.SYNCHRONIZE
 
 const fileWriteEA = 0x0010 // FILE_WRITE_EA
 
@@ -34,7 +37,19 @@ const fileWriteEA = 0x0010 // FILE_WRITE_EA
 // impersonating another identity fails closed instead of creating a journal
 // that identity owns and could re-open through its implicit WRITE_DAC.
 func journalFileSDDL(sid *windows.SID) string {
+	if protectedFiles.Load() {
+		return protectedPathSDDL(false)
+	}
 	return "O:" + sid.String() + daemonPathSDDL(sid)
+}
+
+// journalSecurityAccess is what it takes to write the journal descriptor to an
+// open file: a label also needs WRITE_OWNER.
+func journalSecurityAccess() uint32 {
+	if protectedFiles.Load() {
+		return windows.WRITE_DAC | windows.WRITE_OWNER
+	}
+	return windows.WRITE_DAC
 }
 
 func journalProcessUser() (*windows.SID, error) {
@@ -65,7 +80,7 @@ func openJournalFile(path string) (*os.File, error) {
 	}
 	h, err := windows.CreateFile(
 		native,
-		journalFileAccess,
+		journalFileAccess|journalSecurityAccess(),
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		&sa,
 		windows.OPEN_ALWAYS,
@@ -121,7 +136,7 @@ func protectJournalArchive(path string) error {
 	}
 	h, err := windows.CreateFile(
 		native,
-		windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC,
+		windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|journalSecurityAccess(),
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
 		windows.OPEN_EXISTING,
@@ -166,20 +181,10 @@ func protectJournalHandle(h windows.Handle, user *windows.SID, sd *windows.SECUR
 	if !daemonPathOwnerAllowed(owner, user) {
 		return fmt.Errorf("journal file has unexpected owner")
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	if err := windows.SetSecurityInfo(
-		h,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	); err != nil {
-		return fmt.Errorf("journal file DACL: %w", err)
+	if err := setPathSecurity(sd, func(info windows.SECURITY_INFORMATION, dacl, label *windows.ACL) error {
+		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, info, nil, nil, dacl, label)
+	}); err != nil {
+		return fmt.Errorf("journal file permissions: %w", err)
 	}
 	return nil
 }
