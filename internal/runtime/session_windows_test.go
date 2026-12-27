@@ -66,3 +66,16 @@ func TestSIDHasInteractiveSessionRejectsNonInteractiveSID(t *testing.T) {
 		t.Fatal("empty SID")
 	}
 }
+
+// A session that reconnects is still there; its user decides.
+func TestReconnectingSessionIsListed(t *testing.T) {
+	got := userSessionIDs([]windows.WTS_SESSION_INFO{
+		{SessionID: 1, State: windows.WTSActive},
+		{SessionID: 2, State: windows.WTSConnectQuery},
+		{SessionID: 3, State: windows.WTSDisconnected},
+		{SessionID: 65536, State: windows.WTSListen},
+	})
+	if want := []uint32{1, 2, 3}; !slices.Equal(got, want) {
+		t.Fatalf("sessions %v, want %v", got, want)
+	}
+}

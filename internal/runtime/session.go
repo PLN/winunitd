@@ -11,6 +11,6 @@ type SessionChange struct {
 	Logon     bool
 }
 
-// SessionEnumerator lists interactive sessions that should have a user
-// manager (logged on; not session 0 / listen sockets).
+// SessionEnumerator lists the sessions that can have a user (not session 0 or
+// listen sockets).
 type SessionEnumerator func() ([]uint32, error)
