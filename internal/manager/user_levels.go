@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/PLN/winunitd/internal/protocol"
@@ -84,17 +85,25 @@ func loadUserLevels(path string) (map[string]bool, error) {
 
 func parseUserLevels(data []byte) (map[string]bool, error) {
 	var p struct {
-		Users map[string][]string `json:"users"`
+		// Pointers tell a missing list or a null from an empty one.
+		Users *map[string]*[]string `json:"users"`
 	}
 	if err := decodePolicy(data, &p, "users"); err != nil {
 		return nil, fmt.Errorf("invalid user levels policy: %w", err)
 	}
-	accounts := make(map[string]bool, len(p.Users))
-	for sid, levels := range p.Users {
-		if !protocol.ValidSID(sid) {
+	if p.Users == nil {
+		return nil, fmt.Errorf("invalid user levels policy: no \"users\" object")
+	}
+	accounts := make(map[string]bool, len(*p.Users))
+	for sid, levels := range *p.Users {
+		// ValidSID overlooks surrounding space; such a key matches no account.
+		if !protocol.ValidSID(sid) || strings.TrimSpace(sid) != sid {
 			return nil, fmt.Errorf("invalid user levels SID %q", sid)
 		}
-		for _, level := range levels {
+		if levels == nil {
+			return nil, fmt.Errorf("user levels of %s are null, not a list", sid)
+		}
+		for _, level := range *levels {
 			if level != string(protocol.LevelSessionAdmin) {
 				return nil, fmt.Errorf("invalid user level %q for %s: only %s is granted here", level, sid, protocol.LevelSessionAdmin)
 			}
