@@ -91,7 +91,7 @@ func TestReadAnotherAccountsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if _, err := readAccount(s.dir, otherSID); !errors.Is(err, fs.ErrPermission) {
+	if _, err := ReadAccount(s.dir, otherSID); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("got %v", err)
 	}
 }

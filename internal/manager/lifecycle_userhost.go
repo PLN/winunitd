@@ -215,6 +215,9 @@ func (h *UserHost) acceptUserCleanup(inst *userInstance) runtime.UserManagerProc
 	defer h.mu.Unlock()
 	defer h.levelsChangedLocked()
 	inst.uncertain = true
+	if inst.stopDue.IsZero() {
+		inst.stopDue = time.Now().Add(h.cfg.StopLimit + userStopSettle)
+	}
 	return inst.proc
 }
 

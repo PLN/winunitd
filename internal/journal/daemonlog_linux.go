@@ -5,6 +5,7 @@ package journal
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -18,6 +19,8 @@ func finalPath(f *os.File) (string, error) {
 	}
 	return os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
 }
+
+func finalRoot(root string) (string, error) { return filepath.EvalSymlinks(root) }
 
 func pathWithin(root, path string) bool {
 	return withinRoot(root, path)

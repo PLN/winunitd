@@ -74,7 +74,7 @@ func TestStoreAtAServiceStart(t *testing.T) {
 	if names := fileNames(t, s); !slices.Equal(names, []string{sid + ".json", serviceFileName}) {
 		t.Fatalf("files: %v", names)
 	}
-	account, err := readAccount(s.dir, sid)
+	account, err := ReadAccount(s.dir, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestStoreAtAServiceStart(t *testing.T) {
 	if err := s.RemoveAccount(sid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readAccount(s.dir, sid); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := ReadAccount(s.dir, sid); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a removed account: %v", err)
 	}
 }
@@ -139,7 +139,7 @@ func TestReadDuringReplacement(t *testing.T) {
 		done <- err
 	}()
 	for {
-		if _, err := readAccount(s.dir, sid); err != nil {
+		if _, err := ReadAccount(s.dir, sid); err != nil {
 			t.Error(err)
 		}
 		select {

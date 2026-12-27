@@ -43,8 +43,35 @@ func finalPath(f *os.File) (string, error) {
 	if f == nil {
 		return "", fmt.Errorf("daemon log file required")
 	}
+	return handlePath(windows.Handle(f.Fd()))
+}
+
+// finalRoot is the final path of the data root, asked of the directory itself:
+// the account of a user manager may not be allowed to read the ones above it.
+func finalRoot(root string) (string, error) {
+	p, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return "", fmt.Errorf("open the data root: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return "", err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", errors.New("the data root is a reparse point")
+	}
+	return handlePath(h)
+}
+
+func handlePath(h windows.Handle) (string, error) {
 	buf := make([]uint16, 32768)
-	n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), 0)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
 	if err != nil {
 		return "", err
 	}

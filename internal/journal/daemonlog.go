@@ -544,7 +544,7 @@ func openContained(root, path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := filepath.EvalSymlinks(root)
+	resolved, err := finalRoot(root)
 	if err != nil {
 		_ = f.Close()
 		return nil, err

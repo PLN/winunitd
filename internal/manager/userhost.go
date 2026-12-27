@@ -150,6 +150,8 @@ type userInstance struct {
 	// A manager is asked to stop once; stopBy is zero when that was not possible.
 	stopAsked bool
 	stopBy    time.Time
+	// stopDue is when the stop, begun at the first cleanup, is overdue.
+	stopDue time.Time
 }
 
 // NewUserHost creates a host. Call Listen after the system manager is up.
@@ -855,6 +857,12 @@ func (h *UserHost) cleanupUserInstance(ctx context.Context, inst *userInstance, 
 	})
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("the stop of user manager %s has not finished: %w", inst.key, err)
+		h.mu.Lock()
+		overdue := !time.Now().Before(inst.stopDue)
+		h.mu.Unlock()
+		if !overdue {
+			return err // the caller's time is up, not that of the stop
+		}
 	}
 	h.applyUserCleanup(inst, err, retainRecovery)
 	return err

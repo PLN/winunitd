@@ -264,8 +264,8 @@ func (c *Client) EnableLinger(ctx context.Context, user string) (*LingerResult, 
 	return run(c, ctx, func(r *protocol.Client) (*LingerResult, error) { return r.EnableLinger(ctx, user) })
 }
 
-// DisableLinger revokes linger. The user manager stops unless an admitted
-// interactive session remains.
+// DisableLinger revokes linger and stops the background manager of user. The
+// managers of its other levels are not affected.
 func (c *Client) DisableLinger(ctx context.Context, user string) (*LingerResult, error) {
 	return run(c, ctx, func(r *protocol.Client) (*LingerResult, error) { return r.DisableLinger(ctx, user) })
 }
