@@ -54,6 +54,11 @@ func DialUser(ctx context.Context, sid string) (net.Conn, error) {
 	return DialPipe(ctx, UserPipeName(sid))
 }
 
+// VerifyUserLevelServer is only available on Windows.
+func VerifyUserLevelServer(_ net.Conn, sid string, level Level, _ func() (bool, error)) error {
+	return pipeUnavailable(UserLevelPipeName(sid, level))
+}
+
 // CurrentUserSID is only available on Windows.
 func CurrentUserSID() (string, error) {
 	return "", fmt.Errorf("current user SID is only available on Windows")

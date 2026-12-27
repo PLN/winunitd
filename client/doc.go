@@ -8,8 +8,10 @@
 // squatted pipe is refused.
 //
 // Every manager authorizes LocalSystem and administrators. A user manager
-// also authorizes its own user. A SYSTEM service can therefore control a
-// user's manager with DialUser, for example after EnableLinger has started it.
+// also authorizes its own user, unless it runs with an administrator's full
+// rights: then only processes with those rights reach it. A SYSTEM service can
+// therefore control a user's manager with DialUser, for example after
+// EnableLinger has started it.
 //
 //	c, err := client.Dial(ctx)
 //	if err != nil {
@@ -20,6 +22,19 @@
 //		r, err := c.UnitOfProcess(ctx, pid)
 //		...
 //	}
+//
+// A user can have up to three managers, one per Level: background, session and
+// session-admin. DialUserLevel connects to the one that is named, or says why
+// it is not there:
+//
+//	c, err := client.DialUserLevel(ctx, sid, client.LevelBackground)
+//	var state *client.LevelError
+//	if errors.Is(err, client.ErrLevelNotRunning) && errors.As(err, &state) {
+//		... // state.Code, state.Reason, state.RetryAt
+//	}
+//
+// UserLevels lists the state of all three. DialUser reaches the background
+// manager of a lingering user and the session manager of any other.
 //
 // A Client is safe for concurrent use; its requests take turns on the one
 // connection, and a request waiting for its turn honours its context. A

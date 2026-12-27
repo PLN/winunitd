@@ -108,6 +108,9 @@ type CapabilitiesResult struct {
 	Platform string `json:"platform"`
 	// Scope is "system" or "user": the endpoint that answered.
 	Scope string `json:"scope"`
+	// Level is the level a user manager serves. It is empty on the system
+	// endpoint and for a user manager that was not started for a level.
+	Level Level `json:"level,omitempty"`
 	// Protocol lists the methods this endpoint implements, independent of the
 	// caller's permission to invoke them.
 	Protocol ProtocolCapabilities `json:"protocol"`
@@ -299,11 +302,17 @@ type MachineStatus struct {
 	LingerError    string               `json:"lingerError,omitempty"`
 	UserNativeWork int                  `json:"userNativeWork,omitempty"`
 	UserRecovery   []UserRecoveryStatus `json:"userRecovery,omitempty"`
-	UserInstances  []UserManagerStatus  `json:"userInstances,omitempty"`
+	// UserInstances and UserRecovery have at most one entry per account: the
+	// manager that the pipe name without a level reaches or would reach.
+	// UserLevels has every level of an account.
+	UserInstances []UserManagerStatus `json:"userInstances,omitempty"`
+	UserLevels    []AccountLevels     `json:"userLevels,omitempty"`
 	// UserAdmissionError is why user-admission.json could not be loaded; the
 	// policy before it, or none, is in use. UserSessionFailures are the signed-in
 	// sessions whose user manager could not be started.
-	UserAdmissionError         string               `json:"userAdmissionError,omitempty"`
+	UserAdmissionError string `json:"userAdmissionError,omitempty"`
+	// UserLevelsError is the same for user-levels.json.
+	UserLevelsError            string               `json:"userLevelsError,omitempty"`
 	UserSessionFailures        []UserSessionFailure `json:"userSessionFailures,omitempty"`
 	OmittedUserSessionFailures int                  `json:"omittedUserSessionFailures,omitempty"`
 	Maintenance                *MaintenanceResult   `json:"maintenance,omitempty"`
