@@ -49,11 +49,14 @@ type UserHostConfig struct {
 	Start        runtime.UserManagerLauncher
 	Sessions     runtime.SessionEnumerator
 	LingerDir    string
-	ListLinger   func() ([]runtime.LingerRecord, error)
-	Lookup       runtime.AccountLookup
-	LingerToken  runtime.LingerTokenFunc
-	Logf         func(string, ...any)
-	Now          func() time.Time
+	// BeforeLingerChange, if set, is called before a linger record is written or
+	// removed. Its error refuses the change.
+	BeforeLingerChange func() error
+	ListLinger         func() ([]runtime.LingerRecord, error)
+	Lookup             runtime.AccountLookup
+	LingerToken        runtime.LingerTokenFunc
+	Logf               func(string, ...any)
+	Now                func() time.Time
 	// OpenLevelFiles, if set, opens the state files. LoadGrants begins to publish
 	// them, and every launch is announced there first.
 	OpenLevelFiles func() (LevelFiles, error)
@@ -361,7 +364,7 @@ func (h *UserHost) StartLingering() {
 	h.dispatchNativeUserWork(len(due), func(i int, work *userNativeWork, done func()) {
 		go func() {
 			defer done()
-			if err := h.startLingerAccepted(due[i], work); err != nil {
+			if err := h.startLingerAccepted(due[i], work); err != nil && !quietStartError(err) {
 				h.cfg.Logf("start lingering user manager %s: %v", due[i].SID, err)
 			}
 		}()
@@ -614,6 +617,11 @@ func (h *UserHost) mutateLingerRecord(user string, enable bool) (runtime.LingerR
 	rec, err := h.resolve(user)
 	if err != nil {
 		return rec, err
+	}
+	if h.cfg.BeforeLingerChange != nil {
+		if err := h.cfg.BeforeLingerChange(); err != nil {
+			return rec, err
+		}
 	}
 	if enable {
 		err = h.store.Put(rec)

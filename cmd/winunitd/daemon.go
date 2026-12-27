@@ -90,14 +90,16 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		Exe:            exe,
 		Daemon:         job,
 		LingerDir:      filepath.Join(baseDir, "linger"),
-		Logf:           logf,
-		ProbeUserUnits: stores.UnitFilesPresent,
-		Levels:         levels,
-		FullToken:      runtime.QueryFullUserToken,
-		BorrowToken:    runtime.BorrowSessionToken,
-		FullRights:     runtime.FullRights,
-		PrepareStore:   stores.Prepare,
-		OpenLevelFiles: func() (manager.LevelFiles, error) { return userlevel.NewStore(baseDir) },
+		// The upgrade list is of who lingered before the first change.
+		BeforeLingerChange: stores.LoadUpgradeList,
+		Logf:               logf,
+		ProbeUserUnits:     stores.UnitFilesPresent,
+		Levels:             levels,
+		FullToken:          runtime.QueryFullUserToken,
+		BorrowToken:        runtime.BorrowSessionToken,
+		FullRights:         runtime.FullRights,
+		PrepareStore:       stores.Prepare,
+		OpenLevelFiles:     func() (manager.LevelFiles, error) { return userlevel.NewStore(baseDir) },
 		Answers: func(ctx context.Context, sid string, level protocol.Level, instance string) error {
 			return levelAnswers(ctx, protocol.UserLevelPipeName(sid, level), level, instance)
 		},
@@ -136,8 +138,8 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	}
 
 	if hold == "" {
-		// Before a session is seen and before a linger record can change: every
-		// decision needs all grants, and the upgrade list is of who lingered.
+		// Before a session is seen: every decision needs all grants, and a
+		// session manager's directory depends on the upgrade list.
 		if err := stores.LoadUpgradeList(); err != nil {
 			logf("%v", err)
 		}
