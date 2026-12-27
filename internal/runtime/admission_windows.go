@@ -34,11 +34,21 @@ type admissionProbeResult struct {
 // UserUnitFilesPresent probes only as the supplied user. A timed-out worker
 // retains its duplicated token and admission slot until native I/O completes.
 func UserUnitFilesPresent(user *UserToken) (bool, error) {
+	return userUnitFilesIn(user, profileStoreName)
+}
+
+// userUnitFilesIn probes the base directory name in the local application data.
+func userUnitFilesIn(user *UserToken, name string) (bool, error) {
 	return userUnitFilesPresent(user, func(tok windows.Token) (string, error) {
-		return tok.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DONT_VERIFY)
+		local, err := tok.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DONT_VERIFY)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(local, name), nil
 	}, 5*time.Second)
 }
 
+// resolve returns the user's base directory, the one that contains units.
 func userUnitFilesPresent(user *UserToken, resolve func(windows.Token) (string, error), timeout time.Duration) (bool, error) {
 	tok, ok := nativeToken(user)
 	if !ok {
@@ -130,7 +140,7 @@ func probeUserUnitFiles(tok windows.Token, handles *[]admissionProbeHandle, reso
 	if err != nil {
 		return false, err
 	}
-	return probeUnitDirectory(filepath.Join(base, "winunitd", "units"), handles)
+	return probeUnitDirectory(filepath.Join(base, "units"), handles)
 }
 
 // Pin every directory without write/delete sharing while traversing, rejecting

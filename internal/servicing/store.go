@@ -21,8 +21,8 @@ func FloorPath(baseDir string) string {
 
 // DataDirs are the directories of the machine data root that the system
 // manager reads and writes. The package creates them under the protected
-// data root.
-var DataDirs = []string{"units", "enabled", "journal", "runtime", "linger", "daemon"}
+// data root, except users and levels, which the manager creates.
+var DataDirs = []string{"units", "enabled", "journal", "runtime", "linger", "daemon", "users", "levels"}
 
 // CheckDataDirs checks each of the DataDirs that exists under the data root
 // baseDir with the data root's rules: a directory, not a reparse point,
