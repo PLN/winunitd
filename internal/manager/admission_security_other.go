@@ -4,4 +4,4 @@ package manager
 
 import "os"
 
-func admissionFileTrusted(*os.File) error { return nil }
+func policyFileTrusted(*os.File) error { return nil }

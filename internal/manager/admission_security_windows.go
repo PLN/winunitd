@@ -8,15 +8,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func admissionFileTrusted(f *os.File) error {
+func policyFileTrusted(f *os.File) error {
 	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
-	return admissionSecurityTrusted(sd)
+	return policySecurityTrusted(sd)
 }
 
-func admissionSecurityTrusted(sd *windows.SECURITY_DESCRIPTOR) error {
+func policySecurityTrusted(sd *windows.SECURITY_DESCRIPTOR) error {
 	trusted := func(sid *windows.SID) bool {
 		return sid != nil && (sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid))
 	}
@@ -25,14 +25,14 @@ func admissionSecurityTrusted(sd *windows.SECURITY_DESCRIPTOR) error {
 		return err
 	}
 	if !trusted(owner) {
-		return fmt.Errorf("user admission policy must be owned by SYSTEM or Administrators")
+		return fmt.Errorf("policy file must be owned by SYSTEM or Administrators")
 	}
 	acl, _, err := sd.DACL()
 	if err != nil {
 		return err
 	}
 	if acl == nil {
-		return fmt.Errorf("user admission policy requires a restrictive DACL")
+		return fmt.Errorf("policy file requires a restrictive DACL")
 	}
 	const mutating = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
@@ -44,10 +44,10 @@ func admissionSecurityTrusted(sd *windows.SECURITY_DESCRIPTOR) error {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			return fmt.Errorf("unsupported user admission policy ACL")
+			return fmt.Errorf("unsupported policy file ACL")
 		}
 		if uint32(ace.Mask)&uint32(mutating) != 0 && !trusted((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
-			return fmt.Errorf("user admission policy permits non-administrator modification")
+			return fmt.Errorf("policy file permits non-administrator modification")
 		}
 	}
 	return nil

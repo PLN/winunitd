@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -139,47 +140,66 @@ func (p UserAdmission) decision(sid string) (allow, probe bool) {
 // LoadUserAdmission reads a bounded, administrator-owned machine policy.
 // Missing policy means explicit admission with an empty allowlist.
 func LoadUserAdmission(path string) (UserAdmission, error) {
-	f, err := os.Open(path)
+	data, err := readPolicyFile(path)
 	if os.IsNotExist(err) {
 		return (UserAdmission{}).validated()
 	}
 	if err != nil {
 		return UserAdmission{}, err
 	}
-	defer f.Close()
-	if err := admissionFileTrusted(f); err != nil {
-		return UserAdmission{}, err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
-	if err != nil {
-		return UserAdmission{}, err
-	}
-	if len(data) > 64<<10 {
-		return UserAdmission{}, fmt.Errorf("user admission policy exceeds 64 KiB")
-	}
 	return parseUserAdmission(data)
 }
 
 func parseUserAdmission(data []byte) (UserAdmission, error) {
-	if err := uniquePolicyKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
-		return UserAdmission{}, err
-	}
 	var p UserAdmission
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := decodePolicy(data, &p, "mode", "users"); err != nil {
 		return UserAdmission{}, fmt.Errorf("invalid user admission policy: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return UserAdmission{}, fmt.Errorf("user admission policy has trailing content")
 	}
 	return p.validated()
 }
 
-func uniquePolicyKeys(d *json.Decoder, depth int) error {
+// readPolicyFile reads a machine policy of at most 64 KiB that only SYSTEM and
+// administrators can write.
+func readPolicyFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := policyFileTrusted(f); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 64<<10 {
+		return nil, fmt.Errorf("policy file exceeds 64 KiB")
+	}
+	return data, nil
+}
+
+// decodePolicy decodes exactly one JSON value into p. It refuses duplicate
+// keys, and at the top level any key that is not one of fields to the letter.
+func decodePolicy(data []byte, p any, fields ...string) error {
+	if err := uniquePolicyKeys(json.NewDecoder(bytes.NewReader(data)), 0, fields); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(p); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("trailing content")
+	}
+	return nil
+}
+
+func uniquePolicyKeys(d *json.Decoder, depth int, fields []string) error {
 	if depth > 4 {
-		return fmt.Errorf("user admission policy nesting exceeds limit")
+		return fmt.Errorf("nesting exceeds limit")
 	}
 	t, err := d.Token()
 	if err != nil {
@@ -190,7 +210,7 @@ func uniquePolicyKeys(d *json.Decoder, depth int) error {
 		return nil
 	}
 	if delim != '{' && delim != '[' {
-		return fmt.Errorf("invalid user admission JSON")
+		return fmt.Errorf("invalid JSON")
 	}
 	seen := map[string]bool{}
 	for d.More() {
@@ -201,14 +221,14 @@ func uniquePolicyKeys(d *json.Decoder, depth int) error {
 			}
 			name, ok := key.(string)
 			if !ok || seen[name] {
-				return fmt.Errorf("duplicate or invalid user admission key")
+				return fmt.Errorf("duplicate or invalid key")
 			}
-			if depth == 0 && name != "mode" && name != "users" {
-				return fmt.Errorf("unknown user admission field")
+			if depth == 0 && !slices.Contains(fields, name) {
+				return fmt.Errorf("unknown field")
 			}
 			seen[name] = true
 		}
-		if err := uniquePolicyKeys(d, depth+1); err != nil {
+		if err := uniquePolicyKeys(d, depth+1, fields); err != nil {
 			return err
 		}
 	}

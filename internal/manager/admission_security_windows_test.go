@@ -22,7 +22,7 @@ func TestAdmissionPolicySecurity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = admissionSecurityTrusted(sd)
+			err = policySecurityTrusted(sd)
 			if (err == nil) != tc.allow {
 				t.Fatalf("allowed=%v error=%v", tc.allow, err)
 			}
