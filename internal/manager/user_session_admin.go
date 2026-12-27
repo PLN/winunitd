@@ -106,7 +106,7 @@ func (h *UserHost) startSessionAdminAccepted(signIn *userSignIn, work *userNativ
 
 // quietStartError reports an outcome that every pass can have while all is well.
 func quietStartError(err error) bool {
-	return errors.Is(err, errStartUnwanted) || errors.Is(err, errStartInProgress) || errors.Is(err, errStartDelayed)
+	return errors.Is(err, errStartUnwanted) || errors.Is(err, errStartInProgress) || errors.Is(err, errStartDelayed) || errors.Is(err, errStartOwned)
 }
 
 // refreshUserLevels reads user-levels.json again.

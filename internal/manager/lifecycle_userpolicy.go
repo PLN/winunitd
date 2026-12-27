@@ -175,6 +175,7 @@ var (
 	errStartUnwanted   = errors.New("user manager launch is no longer requested")
 	errStartInProgress = errors.New("another start of this user manager is in progress")
 	errStartDelayed    = errors.New("user manager recovery is delayed")
+	errStartOwned      = errors.New("the previous user manager has not been cleaned up yet")
 )
 
 // acceptStartLocked makes work the one start of a manager. launching names the
@@ -190,6 +191,10 @@ func (h *UserHost) acceptStartLocked(work *userNativeWork, start *userStart, lau
 		return errStartInProgress
 	case inst != nil && inst.proc == nil && h.cfg.Now().Before(inst.nextStart):
 		return errStartDelayed
+	case inst != nil && inst.proc != nil && start.key.level != protocol.LevelSession:
+		// No logon for a manager that cannot start. A session start has its token
+		// already, and its launch looks at the previous process itself.
+		return errStartOwned
 	}
 	work.start, work.launching = start, launching
 	return nil

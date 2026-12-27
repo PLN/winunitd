@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PLN/winunitd/internal/protocol"
 	"github.com/PLN/winunitd/internal/runtime"
 )
 
@@ -153,5 +154,30 @@ func TestSignInWakesAWaitingBackgroundOnce(t *testing.T) {
 	h.Logon(3)
 	if r := h.RecoveryStatus(); len(*procs) != 1 || len(r) != 1 || r[0].State != "waiting" {
 		t.Fatalf("a sign-in ended the delay after a crash: %+v", r)
+	}
+}
+
+// A process that has ended can leave others of its job behind.
+func TestNoLogonWhileThePreviousManagerIsCleanedUp(t *testing.T) {
+	h, logons, _ := testBorrowHost(t)
+	p := &failingUserMgr{fakeUserMgr: fakeUserMgr{sid: testSIDA}}
+	p.alive.Store(true)
+	p.fail.Store(true)
+	defer p.fail.Store(false)
+	h.cfg.Start = func(runtime.UserManagerSpec) (runtime.UserManagerProc, error) { return p, nil }
+	h.Logon(1)
+	h.StartLingering()
+	h.Logoff(1)
+	p.alive.Store(false)
+	before := logons.Load()
+	h.StartLingering()
+	if state := levelState(h, testSIDA, protocol.LevelBackground).State; state != protocol.LevelStateStopping || logons.Load() != before {
+		t.Fatalf("%s, %d more logons", state, logons.Load()-before)
+	}
+	p.fail.Store(false)
+	h.Reconcile()
+	h.StartLingering()
+	if logons.Load() != before+1 {
+		t.Fatalf("%d logons after the cleanup", logons.Load()-before)
 	}
 }
