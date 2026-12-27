@@ -84,7 +84,7 @@ func TestLevelManagerServesItsPipeAndTheOldName(t *testing.T) {
 					t.Errorf("unit status = %+v, %v", unit, err)
 				}
 				capabilities, err := client.Capabilities(ctx)
-				if err != nil || !slices.Contains(capabilities.Features, protocol.FeatureUserLevels) {
+				if err != nil || capabilities.Level != tc.level || !slices.Contains(capabilities.Features, protocol.FeatureUserLevels) {
 					t.Errorf("capabilities = %+v, %v", capabilities, err)
 				}
 			}

@@ -28,7 +28,9 @@ func (m *Manager) Capabilities() *protocol.CapabilitiesResult {
 	}
 	p := platformCapabilities()
 	features := capability.WorkloadFeatures()
+	var level protocol.Level
 	if m.cfg.Level != nil {
+		level = m.cfg.Level.Level
 		features = append(features, protocol.FeatureUserLevels)
 		slices.Sort(features)
 	}
@@ -43,6 +45,7 @@ func (m *Manager) Capabilities() *protocol.CapabilitiesResult {
 		Go:       b.Go,
 		Platform: runtime.GOOS + "/" + runtime.GOARCH,
 		Scope:    scope,
+		Level:    level,
 		Protocol: protocol.ProtocolCapabilities{
 			Name:    protocol.Name,
 			Version: protocol.Version,
