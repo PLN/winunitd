@@ -54,11 +54,12 @@ func (h *UserHost) clearSessionFailure(origin userSessionOrigin) {
 }
 
 // acceptNoUser records that nobody is signed in to the session. A sign-in the
-// host knew there has ended, though no notification said so.
+// host knew there has ended, though no notification said so; the next pass stops
+// what it held.
 func (h *UserHost) acceptNoUser(origin userSessionOrigin) {
 	h.mu.Lock()
 	if !h.closed && h.sessionRequests[origin.session] == origin.request {
-		h.queueAccountCleanupLocked(h.endSignInLocked(origin.session))
+		h.endSignInLocked(origin.session)
 	}
 	h.mu.Unlock()
 	h.clearSessionFailure(origin)

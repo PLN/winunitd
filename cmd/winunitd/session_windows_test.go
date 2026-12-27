@@ -74,7 +74,7 @@ func TestWindowsGraphicalSessionTargetAfterSimulatedLogon(t *testing.T) {
 	}
 
 	userDial := func(ctx context.Context) (net.Conn, error) {
-		return protocol.DialPipe(ctx, pipeName)
+		return protocol.DialPipe(ctx, levelTestPipe(pipeName, protocol.LevelSession))
 	}
 	waitUserPipe(t, userDial)
 

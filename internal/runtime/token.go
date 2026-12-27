@@ -90,6 +90,9 @@ func closeTokenAttempt(t *UserToken, keep int) error {
 	return err
 }
 
+// FullRights reports whether the token has Administrators enabled.
+func FullRights(t *UserToken) (bool, error) { return tokenHasFullRights(t) }
+
 // TokenSource returns a user token for a session. The production
 // implementation is WTSQueryUserToken only. A non-nil token returned with an
 // error transfers unfinished cleanup ownership; callers must close it too.

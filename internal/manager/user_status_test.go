@@ -84,7 +84,7 @@ func TestUserDecisionStatusIsCopiedAndDoesNotQueryProcesses(t *testing.T) {
 	defer h.Close()
 	defer close(p.release)
 	h.mu.Lock()
-	h.managers[backgroundKey(testSIDA)] = &userInstance{key: backgroundKey(testSIDA), proc: p, pid: 42, mode: "headless-s4u"}
+	h.managers[backgroundKey(testSIDA)] = &userInstance{key: backgroundKey(testSIDA), proc: p, pid: 42, userLogon: userLogon{mode: "headless-s4u"}}
 	h.mu.Unlock()
 	m := testManager(t, nil)
 	c := &Control{Units: m, Users: h}

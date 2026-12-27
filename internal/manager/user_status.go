@@ -12,24 +12,43 @@ import (
 // User-manager token modes reported by status and capabilities.
 const (
 	userModeInteractive      = "interactive"
+	userModeInteractiveAdmin = "interactive-admin"
 	userModeHeadlessS4U      = "headless-s4u"
 	userModeHeadlessStoreURI = "headless-store-uri"
 )
 
-func userLaunchMode(token *runtime.UserToken) (string, uint32) {
+// userLogon is what a manager runs on, taken from the token of its launch.
+type userLogon struct {
+	mode       string
+	logon      string // protocol.LevelLogonS4U or protocol.LevelLogonSession
+	session    uint32 // the session of that logon; zero when it has none
+	fullRights *bool  // nil while not known
+}
+
+func (h *UserHost) logonOf(level protocol.Level, token *runtime.UserToken) userLogon {
 	if token == nil {
-		return "", 0
+		return userLogon{}
 	}
+	l := userLogon{mode: "unknown", logon: protocol.LevelLogonSession, session: token.SessionID}
 	switch token.Source {
 	case runtime.LingerTokenPathS4U:
-		return userModeHeadlessS4U, 0
+		l = userLogon{mode: userModeHeadlessS4U, logon: protocol.LevelLogonS4U}
 	case runtime.LingerTokenPathStoreURI:
-		return userModeHeadlessStoreURI, 0
+		l = userLogon{mode: userModeHeadlessStoreURI, logon: protocol.LevelLogonS4U}
 	case "":
-		return userModeInteractive, token.SessionID
-	default:
-		return "unknown", token.SessionID
+		l.mode = userModeInteractive
+		if level == protocol.LevelSessionAdmin {
+			l.mode = userModeInteractiveAdmin
+		}
 	}
+	if h.cfg.FullRights != nil {
+		if full, err := h.cfg.FullRights(token); err == nil {
+			l.fullRights = &full
+		} else {
+			h.cfg.Logf("rights of the %s token of %s: %v", level, token.Info.SID, err)
+		}
+	}
+	return l
 }
 
 type userDecisionSnapshot struct {

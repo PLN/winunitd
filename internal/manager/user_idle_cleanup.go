@@ -44,10 +44,6 @@ func (h *UserHost) queueIdleCleanup(key userKey) {
 func (h *UserHost) queueAccountCleanup(sid string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.queueAccountCleanupLocked(sid)
-}
-
-func (h *UserHost) queueAccountCleanupLocked(sid string) {
 	for _, level := range protocol.Levels {
 		h.queueIdleCleanupLocked(userKey{sid, level})
 	}

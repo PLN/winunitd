@@ -20,6 +20,9 @@ func (k userKey) String() string { return fmt.Sprintf("%s (%s)", k.sid, k.level)
 type userSignIn struct {
 	session uint32
 	sid     string
+	// noFullRights is set once Windows has no token with Administrators enabled
+	// for it. Under h.mu.
+	noFullRights bool
 }
 
 // userStart is one accepted attempt to start a manager. It ends with the grant

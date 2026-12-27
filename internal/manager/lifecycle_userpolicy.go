@@ -33,6 +33,8 @@ func (h *UserHost) mayRunLocked(key userKey, probed bool) bool {
 	case protocol.LevelSession:
 		allow, probe := h.admission.decision(key.sid)
 		return (allow || probe && probed) && h.signedInLocked(key.sid)
+	case protocol.LevelSessionAdmin:
+		return h.cfg.Levels != nil && h.cfg.Levels.AllowsSessionAdmin(key.sid) && h.signedInLocked(key.sid)
 	}
 	return false
 }
@@ -84,6 +86,7 @@ func (h *UserHost) endSignInLocked(sessionID uint32) string {
 	}
 	delete(h.sessions, sessionID)
 	h.withdrawStartsLocked()
+	h.levelsChangedLocked()
 	return signIn.sid
 }
 
@@ -136,24 +139,26 @@ func (h *UserHost) finishSessionRequest(sessionID uint32, request uint64) {
 
 // acceptSignIn records who is signed in to a session, whatever is granted to that
 // account: a borrowed logon and the state of its levels depend on it too. It
-// returns nil for a lookup that a later event replaced.
-func (h *UserHost) acceptSignIn(origin userSessionOrigin, sid string) (*userSignIn, error) {
+// returns nil for a lookup that a later event replaced. fresh is whether the host
+// did not know this sign-in yet.
+func (h *UserHost) acceptSignIn(origin userSessionOrigin, sid string) (signIn *userSignIn, fresh bool, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.sessionRequests[origin.session] != origin.request {
-		return nil, nil
+		return nil, false, nil
 	}
 	if known := h.sessions[origin.session]; known != nil {
 		if known.sid == sid {
-			return known, nil
+			return known, false, nil
 		}
-		h.queueAccountCleanupLocked(h.endSignInLocked(origin.session))
+		h.endSignInLocked(origin.session) // the next pass stops what it held
 	} else if len(h.sessions) >= runtime.MaxInteractiveSessions {
-		return nil, fmt.Errorf("session admission exceeds limit %d", runtime.MaxInteractiveSessions)
+		return nil, false, fmt.Errorf("session admission exceeds limit %d", runtime.MaxInteractiveSessions)
 	}
-	signIn := &userSignIn{session: origin.session, sid: sid}
+	signIn = &userSignIn{session: origin.session, sid: sid}
 	h.sessions[origin.session] = signIn
-	return signIn, nil
+	h.levelsChangedLocked()
+	return signIn, true, nil
 }
 
 var (

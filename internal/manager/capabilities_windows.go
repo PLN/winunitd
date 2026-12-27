@@ -9,7 +9,7 @@ package manager
 func platformCapabilities() platformCapability {
 	return platformCapability{
 		jobLimits:             jobLimitDirectives,
-		userModes:             []string{userModeHeadlessS4U, userModeInteractive},
+		userModes:             []string{userModeHeadlessS4U, userModeInteractive, userModeInteractiveAdmin},
 		experimentalUserModes: []string{userModeHeadlessStoreURI},
 	}
 }

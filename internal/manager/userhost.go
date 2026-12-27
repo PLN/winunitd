@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,19 +27,30 @@ type UserHostConfig struct {
 	Admission      UserAdmission
 	AdmissionError error // why the policy file could not be loaded, for status
 	ProbeUserUnits func(*runtime.UserToken) (bool, error)
-	Exe            string
-	ExtraArgs      []string
-	Daemon         *runtime.DaemonJob
-	QueryToken     runtime.TokenSource
-	CloseToken     func(*runtime.UserToken) error
-	Start          runtime.UserManagerLauncher
-	Sessions       runtime.SessionEnumerator
-	LingerDir      string
-	ListLinger     func() ([]runtime.LingerRecord, error)
-	Lookup         runtime.AccountLookup
-	LingerToken    runtime.LingerTokenFunc
-	Logf           func(string, ...any)
-	Now            func() time.Time
+	// Levels allows session-admin managers. Without it, or without FullToken,
+	// there are none.
+	Levels *UserLevelPolicy
+	// FullToken is runtime.QueryFullUserToken: the token of a session-admin
+	// manager in the session where the account is signed in.
+	FullToken func(session uint32, sid string) (*runtime.UserToken, error)
+	// FullRights, if set, reports whether a token has Administrators enabled.
+	FullRights func(*runtime.UserToken) (bool, error)
+	// PrepareStore, if set, returns the base directory for one launch. It may
+	// take minutes. See runtime.UserStores.
+	PrepareStore func(ctx context.Context, sid string, level protocol.Level, tok *runtime.UserToken) (string, error)
+	Exe          string
+	ExtraArgs    []string
+	Daemon       *runtime.DaemonJob
+	QueryToken   runtime.TokenSource
+	CloseToken   func(*runtime.UserToken) error
+	Start        runtime.UserManagerLauncher
+	Sessions     runtime.SessionEnumerator
+	LingerDir    string
+	ListLinger   func() ([]runtime.LingerRecord, error)
+	Lookup       runtime.AccountLookup
+	LingerToken  runtime.LingerTokenFunc
+	Logf         func(string, ...any)
+	Now          func() time.Time
 	// OnSessionLogoff, if set, is called first for every logoff Listen
 	// receives, before the host's own handling. The system manager uses it to
 	// end invocations on that session's logon. It must not block.
@@ -94,11 +106,10 @@ type userInstance struct {
 	key               userKey
 	admissionRevision uint64
 	lingerRevision    uint64
-	mode              string
-	session           uint32
-	pid               int
-	uncertain         bool
-	err               string
+	userLogon
+	pid       int
+	uncertain bool
+	err       string
 	// oldName is whether this session manager has the pipe name without a
 	// level: no background manager wanted it at some moment of its run.
 	oldName      bool
@@ -172,6 +183,21 @@ func NewUserHost(cfg UserHostConfig) *UserHost {
 		h.store = OpenLingerStore(cfg.LingerDir)
 	}
 	return h
+}
+
+// LoadGrants reads the linger records. The service calls it before it watches
+// sessions, so that nothing is decided or reported without them.
+func (h *UserHost) LoadGrants() error {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	work, err := h.acceptUserWorkClass(userWorkLingerScan)
+	if err != nil {
+		return err
+	}
+	defer h.finishNativeUserWork(work, nil)
+	_, err = h.refreshLingerRecords()
+	return err
 }
 
 // Listen consumes session changes until ctx is done.
@@ -262,6 +288,7 @@ func (h *UserHost) reconcileAccepted(work *userNativeWork) {
 	for _, key := range tracked {
 		h.stopIdleUser(key)
 	}
+	h.startSessionAdmins()
 }
 
 // StartLingering starts the background managers that linger records ask for and
@@ -326,6 +353,8 @@ func (h *UserHost) dispatchLogon(sessionID uint32, asynchronous bool) {
 }
 
 func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work *userNativeWork) {
+	var others sync.WaitGroup
+	defer others.Wait() // after this lookup gave back its place
 	defer h.finishSessionRequest(sessionID, request)
 	var tok *runtime.UserToken
 	defer func() {
@@ -376,12 +405,17 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 		h.cfg.Logf("session %d: invalid SID %q", sessionID, sid)
 		return
 	}
-	signIn, err := h.acceptSignIn(origin, sid)
+	signIn, fresh, err := h.acceptSignIn(origin, sid)
 	if err != nil {
 		h.cfg.Logf("%v", err)
 	}
 	if signIn == nil {
 		return
+	}
+	if fresh {
+		// Beside this start, which can take long. Without a free place, or when
+		// it fails, the next pass sees to it.
+		others.Go(func() { h.startSessionAdmin(signIn) })
 	}
 	allow, probe := policy.decision(sid)
 	if probe {
@@ -400,11 +434,10 @@ func (h *UserHost) queryAcceptedUserLogon(sessionID uint32, request uint64, work
 	// From here on the sign-in and the policy decide, not the request: a later
 	// event for the same sign-in must not end a start that is still wanted.
 	start := &userStart{key: userKey{sid, protocol.LevelSession}, signIn: signIn, probed: probe}
-	switch err := h.acceptStart(work, start, ""); {
-	case errors.Is(err, errStartUnwanted), errors.Is(err, errStartInProgress), errors.Is(err, errStartDelayed):
-		return
-	case err != nil:
-		h.cfg.Logf("start user manager %s: %v", start.key, err)
+	if err := h.acceptStart(work, start, ""); err != nil {
+		if !quietStartError(err) {
+			h.cfg.Logf("start user manager %s: %v", start.key, err)
+		}
 		return
 	}
 	if err := h.ensureRunning(work, tok); err != nil {
@@ -660,16 +693,21 @@ func (h *UserHost) ensureRunning(work *userNativeWork, tok *runtime.UserToken) e
 			return err
 		}
 	}
-	mode, session := userLaunchMode(tok)
+	logon := h.logonOf(key.level, tok)
 	h.setLaunching(work, "user manager "+key.String())
 	defer h.setLaunching(work, "")
-	inst, err = h.acceptUserLaunch(start, mode, session)
+	inst, err = h.acceptUserLaunch(start, logon)
 	if err != nil {
+		return err
+	}
+	args, err := h.prepareLaunch(start, inst, tok)
+	if err != nil {
+		h.applyUserLaunch(start, inst, nil, err)
 		return err
 	}
 	spec := runtime.UserManagerSpec{
 		SID: key.sid, Token: tok, Exe: h.cfg.Exe,
-		ExtraArgs: append([]string(nil), h.cfg.ExtraArgs...), Daemon: h.cfg.Daemon,
+		ExtraArgs: args, Daemon: h.cfg.Daemon,
 		LoadProfile: true,
 	}
 	proc, err := h.cfg.Start(spec)
@@ -685,6 +723,28 @@ func (h *UserHost) ensureRunning(work *userNativeWork, tok *runtime.UserToken) e
 		return errors.Join(fmt.Errorf("user manager launch superseded"), h.killUserInstance(context.Background(), inst))
 	}
 	return nil
+}
+
+// prepareLaunch does what must be done before the manager's process exists and
+// returns its arguments. The instance is accepted, so a shutdown waits for it.
+func (h *UserHost) prepareLaunch(start *userStart, inst *userInstance, tok *runtime.UserToken) ([]string, error) {
+	args := append(slices.Clone(h.cfg.ExtraArgs), "--level", string(inst.key.level), "--instance", inst.id)
+	if inst.logon != "" {
+		args = append(args, "--logon", inst.logon, "--logon-session", strconv.FormatUint(uint64(inst.session), 10))
+	}
+	if h.cfg.PrepareStore != nil {
+		dir, err := h.cfg.PrepareStore(h.life, inst.key.sid, inst.key.level, tok)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--base-dir", dir)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || !h.startWantedLocked(start) {
+		return nil, errStartUnwanted
+	}
+	return args, nil
 }
 
 // stopUser serializes with accepted launches and rechecks the idle policy after

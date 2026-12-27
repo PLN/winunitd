@@ -78,6 +78,11 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 	if admissionErr != nil {
 		logf("user admission policy: %v", admissionErr)
 	}
+	stores := runtime.NewUserStores(runtime.UserStoresConfig{DataRoot: baseDir, Exe: exe, Daemon: job, Logf: logf})
+	levels := manager.OpenUserLevelPolicy(filepath.Join(baseDir, "user-levels.json"))
+	if reason := levels.LastError(); reason != "" {
+		logf("user levels policy: %s", reason)
+	}
 	host := manager.NewUserHost(manager.UserHostConfig{
 		Admission:      admission,
 		AdmissionError: admissionErr,
@@ -85,6 +90,11 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		Daemon:         job,
 		LingerDir:      filepath.Join(baseDir, "linger"),
 		Logf:           logf,
+		ProbeUserUnits: stores.UnitFilesPresent,
+		Levels:         levels,
+		FullToken:      runtime.QueryFullUserToken,
+		FullRights:     runtime.FullRights,
+		PrepareStore:   stores.Prepare,
 		// Session changes reach only this host; a logoff also ends system
 		// units running on that session's logon (UserLogon=).
 		OnSessionLogoff: m.SessionSignedOut,
@@ -119,6 +129,16 @@ func serveReady(ctx context.Context, baseDir string, stderr io.Writer, sessionWa
 		fmt.Fprintf(stderr, "winunitd: ordering cycle: %s\n", rel.Cycle)
 	}
 
+	if hold == "" {
+		// Before a session is seen and before a linger record can change: every
+		// decision needs all grants, and the upgrade list is of who lingered.
+		if err := stores.LoadUpgradeList(); err != nil {
+			logf("%v", err)
+		}
+		if err := host.LoadGrants(); err != nil {
+			logf("list linger records: %v", err)
+		}
+	}
 	sessions := make(chan runtime.SessionChange, 32)
 	go runtime.WatchSessions(ctx, sessionWake, sessions)
 	go host.Listen(ctx, sessions)

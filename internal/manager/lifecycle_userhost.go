@@ -115,7 +115,7 @@ func (h *UserHost) inspectUserLaunch(start *userStart) (*userInstance, error) {
 	return inst, nil
 }
 
-func (h *UserHost) acceptUserLaunch(start *userStart, mode string, session uint32) (*userInstance, error) {
+func (h *UserHost) acceptUserLaunch(start *userStart, logon userLogon) (*userInstance, error) {
 	now := h.cfg.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -135,7 +135,7 @@ func (h *UserHost) acceptUserLaunch(start *userStart, mode string, session uint3
 		}
 	}
 	inst := h.newUserInstanceLocked(start.key, userRecoveryDelay(previous), now)
-	inst.mode, inst.session = mode, session
+	inst.userLogon = logon
 	h.managers[start.key] = inst // shutdown retains accepted work even before process creation
 	return inst, nil
 }

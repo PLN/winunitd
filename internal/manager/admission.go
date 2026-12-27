@@ -87,6 +87,7 @@ func (h *UserHost) scheduleAdmissionRefresh(path string) {
 	}
 	go func() {
 		defer h.finishNativeUserWork(work, nil)
+		h.refreshUserLevels() // first: a revocation below waits for its managers
 		p, err := LoadUserAdmission(path)
 		if err != nil {
 			h.cfg.Logf("user admission policy: %v", err)
